@@ -121,17 +121,19 @@ svg { display: block; }
 .theme-option[aria-pressed="true"] { background: var(--surface); color: var(--text-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
 
 /* 4G / GPS 开关卡片 */
-.network-policy-control { display: flex; align-items: center; gap: 9px; min-height: 32px; padding: 2px 4px 2px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-card); white-space: nowrap; }
+.network-policy-control { display: flex; align-items: center; gap: 9px; min-height: 32px; padding: 2px 6px 2px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-card); white-space: nowrap; }
+[hidden] { display: none !important; }
 .network-policy-copy { line-height: 1.1; }
 .network-policy-copy strong { color: var(--text-strong); font-size: 11.5px; font-weight: 650; }
-.network-policy-toggle { position: relative; width: 36px; min-width: 36px; height: 21px; padding: 0; border: 0; border-radius: 999px; background: var(--surface-pressed); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); transition: background .2s ease; }
+.network-policy-toggle { display: inline-block; flex: 0 0 36px; position: relative; width: 36px; min-width: 36px; height: 21px; min-height: 21px; max-height: 21px; padding: 0; border: 0; border-radius: 999px; background: var(--surface-pressed); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); transition: background .2s ease; }
 .network-policy-toggle:hover:not(:disabled) { border: 0; background: var(--surface-pressed); }
+.network-policy-toggle:active:not(:disabled) { transform: none; }
 .network-policy-toggle[aria-checked="true"] { background: var(--green); }
 .network-policy-toggle[aria-checked="true"]:hover:not(:disabled) { background: var(--green); }
 .network-policy-toggle:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
 .switch-thumb { position: absolute; top: 2px; left: 2px; width: 17px; height: 17px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .2s ease; }
 .network-policy-toggle[aria-checked="true"] .switch-thumb { transform: translateX(15px); }
-.icon-button { display: grid; width: 32px; min-height: 32px; place-items: center; padding: 0; border-radius: 7px; font-size: 16px; }
+.icon-button, .compact.icon-button { display: inline-grid; width: 32px; height: 32px; min-height: 32px; place-items: center; padding: 0; border-radius: 8px; font-size: 16px; line-height: 1; }
 
 /* ---------- 布局：侧边栏 + 内容 ---------- */
 .app-shell { display: flex; align-items: flex-start; gap: 8px; width: min(1280px, calc(100% - 40px)); margin: 0 auto; padding: 22px 0 60px; }

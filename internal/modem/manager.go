@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -218,6 +219,9 @@ func (m *Manager) WaitReady(timeout time.Duration) bool {
 
 // forceReleasePort 检查端口是否被占用，如果是则杀掉占用者
 func (m *Manager) forceReleasePort(portPath string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
 	// 设备文件不存在时 fuser 可能返回内核线程 PID，直接跳过避免误杀。
 	if _, err := os.Stat(portPath); err != nil {
 		return
@@ -1245,7 +1249,7 @@ func (m *Manager) isURC(line string) bool {
 		return false
 	}
 	// 排除确认为同步命令的异步回显，避免被 URC 处理函数拦截并报“未分类”
-	if strings.HasPrefix(s, "+CSIM:") || strings.HasPrefix(s, "+CGLA:") || strings.HasPrefix(s, "+CCHO:") || strings.HasPrefix(s, "+CMGR:") || strings.HasPrefix(s, "+CMGS:") || strings.HasPrefix(s, "+QENG:") {
+	if strings.HasPrefix(s, "+CSIM:") || strings.HasPrefix(s, "+CGLA:") || strings.HasPrefix(s, "+CCHO:") || strings.HasPrefix(s, "+CMGR:") || strings.HasPrefix(s, "+CMGL:") || strings.HasPrefix(s, "+CPMS:") || strings.HasPrefix(s, "+CMGS:") || strings.HasPrefix(s, "+QENG:") || strings.HasPrefix(s, "+QGPS:") || strings.HasPrefix(s, "+QGPSLOC:") || strings.HasPrefix(s, "+QGPSGNMEA:") {
 		return false
 	}
 	if strings.HasPrefix(s, "+") || strings.HasPrefix(s, "^") || strings.HasPrefix(s, "$") {
