@@ -316,19 +316,18 @@ func main() {
 		port, err = discoverATPort()
 		if err != nil {
 			usbDevice := discoverDJIUSBDevice()
-			usbATDevice, usbATErr := openDJIUSBAT()
 			instance := &app{
 				port:             "未发现 AT 串口",
 				discoveryError:   err.Error(),
 				usbDevice:        usbDevice,
-				usbAT:            usbATDevice,
 				smsPollInterval:  8 * time.Second,
-				smsAutoCleanupME: true,
 				smsReassembler:   smscodec.NewReassembler(),
 				callPollInterval: 3 * time.Second,
 				audio:            newAudioRouter(),
 				webConsole:       webConsole,
 			}
+			usbATDevice, usbATErr := instance.openUSBATWithTimeout()
+			instance.usbAT = usbATDevice
 			if usbDevice != nil {
 				log.Printf("DJI USB device detected without AT serial port: %s %s (%s:%s)",
 					usbDevice.Vendor, usbDevice.Product, usbDevice.VendorID, usbDevice.ProductID)

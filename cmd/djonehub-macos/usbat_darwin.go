@@ -142,6 +142,12 @@ func usbATCandidates(handle *C.libusb_device_handle) ([]usbATCandidate, error) {
 	for _, intf := range interfaces {
 		altsettings := unsafe.Slice(intf.altsetting, int(intf.num_altsetting))
 		for _, alt := range altsettings {
+			// The supported QDC507 layouts expose AT and modem on interfaces 2
+			// and 3. Diagnostic and data interfaces do not accept AT commands.
+			iface := int(alt.bInterfaceNumber)
+			if iface != 2 && iface != 3 {
+				continue
+			}
 			var endpointIn, endpointOut byte
 			endpoints := unsafe.Slice(alt.endpoint, int(alt.bNumEndpoints))
 			for _, ep := range endpoints {
@@ -158,7 +164,7 @@ func usbATCandidates(handle *C.libusb_device_handle) ([]usbATCandidate, error) {
 			}
 			if endpointIn != 0 && endpointOut != 0 {
 				candidates = append(candidates, usbATCandidate{
-					iface:       int(alt.bInterfaceNumber),
+					iface:       iface,
 					endpointIn:  endpointIn,
 					endpointOut: endpointOut,
 				})
@@ -348,7 +354,7 @@ func (u *usbAT) bulkWriteLocked(endpoint byte, payload []byte, timeout time.Dura
 		(*C.uchar)(ptr),
 		C.int(len(payload)),
 		&transferred,
-		C.uint(timeout.Milliseconds()),
+		C.uint(max(1, timeout.Milliseconds())),
 	)
 	if rc != 0 {
 		return fmt.Errorf("USB bulk write: %s", usbErrorName(rc))
@@ -368,7 +374,7 @@ func (u *usbAT) bulkReadLocked(endpoint byte, timeout time.Duration) ([]byte, er
 		(*C.uchar)(unsafe.Pointer(&buf[0])),
 		C.int(len(buf)),
 		&transferred,
-		C.uint(timeout.Milliseconds()),
+		C.uint(max(1, timeout.Milliseconds())),
 	)
 	if rc == C.LIBUSB_ERROR_TIMEOUT {
 		return nil, errUSBTimeout
