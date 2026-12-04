@@ -29,6 +29,15 @@ final class CallCenter: ObservableObject {
 
     init(api: DJOneHubAPI) {
         self.api = api
+        maVoAudio.onError = { [weak self] message in
+            Task { @MainActor in
+                guard let self else { return }
+                NSLog("DJOneHub audio runtime error: %@", message)
+                self.lastActionError = "通话音频中断：\(message)"
+                self.maVoAudioStarting = false
+                self.maVoAudioCallID = nil
+            }
+        }
     }
 
     func start() {
@@ -217,9 +226,11 @@ final class CallCenter: ObservableObject {
                         self.maVoAudioStarting = false
                         switch result {
                         case .success:
+                            NSLog("DJOneHub audio bridge started")
                             self.maVoAudio.setMediaEnabled(true)
                             self.lastActionError = nil
                         case .failure(let message):
+                            NSLog("DJOneHub audio start failed: %@", message)
                             self.lastActionError = "MaVo 音频启动失败：\(message)"
                             self.maVoAudioCallID = nil
                         }
@@ -227,6 +238,7 @@ final class CallCenter: ObservableObject {
                 } catch {
                     self.maVoAudioStarting = false
                     self.maVoAudioCallID = nil
+                    NSLog("DJOneHub audio preparation failed: %@", error.localizedDescription)
                     self.lastActionError = "MaVo 音频准备失败：\(error.localizedDescription)"
                 }
             }

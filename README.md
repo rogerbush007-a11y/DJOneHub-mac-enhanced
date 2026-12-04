@@ -4,6 +4,16 @@
 
 DJOneHub 是一个非官方开源项目。它通过模块已有 USB 接口提供短信、4G、GPS、eSIM、来电及通话控制，不修改模块固件。
 
+## Intel Mac 兼容修复与实测记录
+
+2026-12-04 在一台 Intel MacBook Pro（macOS 15.7.4）与一代 Baiwang QDC507 上，基于 v1.2.9 修复并验证了 4G 上网、短信收发、来电提示，以及同一 App 连续两通呼出和一通呼入的双向语音。修复涉及 USB 探测超时、API 时间戳解析和音频错误恢复。
+
+- [Intel 使用与故障排查指南](docs/INTEL-MAC-GUIDE.md)
+- [文件级变更和限制](docs/INTEL-MAC-CHANGES.md) · [实测过程与构建记录](docs/INTEL-MAC-VALIDATION.md)
+- [独立 fork 的 v1.2.9 Intel 实测包](https://github.com/Leon-Zhaohw/DJOneHub-mac-enhanced/releases/tag/v1.2.9-intel.20261204)：用于复现实测结果，优先选择 `-tested.zip`。这不是上游 v1.2.10 的硬件验收记录。
+
+单台实测不覆盖其他机型、固件和运营商。可选的旧式 QDC507 初始化辅助脚本会持久授权模块 ADB，执行前必须阅读指南中的授权说明；已具备 ADB/UAC 的设备跳过该步骤。
+
 ## 文档导航
 
 - [当前版本与更新](#v1210iphone--ipad-网络唤醒)

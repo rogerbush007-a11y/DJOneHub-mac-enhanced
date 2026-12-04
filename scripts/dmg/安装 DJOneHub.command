@@ -12,9 +12,31 @@ echo "DJOneHub 一键安装"
 echo "安装目录：$DEST"
 echo
 
+# Validate the release layout before changing an existing installation.
+for required in ./djonehub/bin/djonehub-macos ./djonehub/lib/libusb-1.0.0.dylib ./DJOneHubNotifier.app/Contents/MacOS/DJOneHubNotifier; do
+  if [ ! -f "$required" ]; then
+    echo "安装包不完整，请完整解压后再安装。缺少 $required" >&2
+    exit 1
+  fi
+done
+
 # 1. 停止旧的服务与通知助手
 launchctl bootout "gui/$UID_NUM/com.jamie.djonehub" >/dev/null 2>&1 || true
 launchctl bootout "gui/$UID_NUM/com.jamie.djonehub-notifier" >/dev/null 2>&1 || true
+
+# Keep rollback copies of existing host software. Personal module data stays
+# in the application's data directory and is never copied into a release.
+if [ -d "$RUNTIME" ] || [ -d "$NOTIFIER_DIR/DJOneHubNotifier.app" ]; then
+  BACKUP="$DEST/install-backups/$(date +%Y%m%d-%H%M%S)-$$"
+  mkdir -p "$BACKUP"
+  if [ -d "$RUNTIME" ]; then
+    ditto -c -k --keepParent "$RUNTIME" "$BACKUP/runtime.zip"
+  fi
+  if [ -d "$NOTIFIER_DIR/DJOneHubNotifier.app" ]; then
+    ditto -c -k --keepParent "$NOTIFIER_DIR/DJOneHubNotifier.app" "$BACKUP/DJOneHubNotifier.zip"
+  fi
+  echo "上一版本已备份到 $BACKUP"
+fi
 
 # 2. 复制主程序与运行库
 rm -rf "$RUNTIME"
@@ -90,7 +112,7 @@ EOF
 launchctl bootstrap "gui/$UID_NUM" "$AGENTS/com.jamie.djonehub.plist"
 launchctl bootstrap "gui/$UID_NUM" "$AGENTS/com.jamie.djonehub-notifier.plist"
 
-# 5. 等待服务就绪并打开管理页面
+# 5. 等待本机服务并打开原生 App
 printf '正在启动 DJOneHub'
 ok=0
 for i in {1..50}; do
@@ -98,11 +120,11 @@ for i in {1..50}; do
   sleep 0.2
 done
 if [ "$ok" = 1 ]; then
-  echo "，管理页面已打开。"
-  open http://127.0.0.1:7575
+  echo "，本机服务已就绪。"
+  open "$NOTIFIER_DIR/DJOneHubNotifier.app" --args --show-window
 else
   echo "，未能就绪，请查看 $HOME/Library/Logs/DJOneHub/launchd.log"
 fi
-echo "安装完成：开机自动启动；4G/GPS/提醒等设置请在管理页面调整。"
+echo "安装完成：登录后自动启动；4G、短信与通话设置请在 DJOneHub App 中调整。"
 echo
 sleep 1

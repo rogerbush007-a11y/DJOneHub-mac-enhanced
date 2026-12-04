@@ -50,3 +50,12 @@ The source repository includes vendored dependencies under `third_party/` so the
 | multierr | `third_party/multierr/LICENSE.txt` |
 
 Dependencies fetched through Go modules retain their own licenses and copyright notices. This file is informational and does not replace any component's full license text.
+
+## Intel validation and QDC507 initialization helper
+
+The helper uses the system OpenSSL executable for Unix MD5-crypt interoperability with legacy QADBKEY firmware. The initialization sequence was checked against cr-zhichen/DJOneHubNative v1.1.2 documentation and its independently implemented QADBKEY format. That project credits the public carp4/qadbkey-unlock reference. No source from either implementation is vendored by this helper.
+
+- https://github.com/cr-zhichen/DJOneHubNative/blob/v1.1.2/docs/MODULE_RESEARCH.md
+- https://github.com/carp4/qadbkey-unlock/tree/cab52a0a7429c8d8b8f31da8894c8c93155c0fc5
+
+The module-side runtime remains an external, pinned, user-confirmed download under its upstream terms.
