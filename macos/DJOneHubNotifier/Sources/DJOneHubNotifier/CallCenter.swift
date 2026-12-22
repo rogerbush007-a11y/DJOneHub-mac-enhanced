@@ -23,6 +23,7 @@ final class CallCenter: ObservableObject {
     private var maVoAudioStarting = false
     private var maVoAudioCallID: String?
     private var maVoHostRegistered = false
+    private var lastHostRegisterAttempt = Date.distantPast
 
     /// 新来电（呼入且响铃/等待）时回调，用于弹窗/聚焦主窗口。
     var onIncoming: ((CallRecord) -> Void)?
@@ -33,6 +34,12 @@ final class CallCenter: ObservableObject {
 
     func start() {
         guard pollTask == nil else { return }
+        maVoAudio.onError = { [weak self] message in
+            djAudioLog("audio service error: \(message)")
+            Task { @MainActor in
+                self?.lastActionError = "通话音频中断：\(message)"
+            }
+        }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollOnce()
@@ -56,14 +63,15 @@ final class CallCenter: ObservableObject {
         do {
             let status = try await api.callStatus()
             isOnline = true
-            if !maVoHostRegistered {
+            // Re-register periodically: a sleep/wake or backend restart clears
+            // the backend's in-memory host flag even though this App stays up.
+            if !maVoHostRegistered || Date().timeIntervalSince(lastHostRegisterAttempt) >= 5 {
+                lastHostRegisterAttempt = Date()
                 do {
                     try await api.setMaVoAudioHostEnabled(true)
                     maVoHostRegistered = true
                 } catch {
-                    // The backend can take tens of seconds to enumerate USB
-                    // after a restart. Keep the old route until registration
-                    // succeeds, then retry on the next poll.
+                    maVoHostRegistered = false
                     lastError = error.localizedDescription
                 }
             }
@@ -197,9 +205,11 @@ final class CallCenter: ObservableObject {
         // Keep MaVo's ordering: acquire microphone permission before creating
         // the engine or opening the UAC media bridge. AVAudioEngine startup is
         // intentionally all-or-nothing in the upstream service.
+        djAudioLog("starting audio for call \(call.id)")
         maVoAudio.requestMicrophoneAccess { [weak self] granted in
             guard let self else { return }
             guard granted else {
+                djAudioLog("microphone permission denied")
                 self.maVoAudioStarting = false
                 self.maVoAudioCallID = nil
                 self.lastActionError = "需要麦克风权限才能进行双向通话。"
@@ -207,7 +217,9 @@ final class CallCenter: ObservableObject {
             }
             Task {
                 do {
+                    _ = try? await self.api.setMaVoAudioHostEnabled(true)
                     let config = try await self.waitForMaVoRoute()
+                    djAudioLog("route ready: vendor=\(config.vendorID) product=\(config.productID) location=\(config.locationID)")
                     self.maVoAudio.startUAC(
                         vendorID: config.vendorID,
                         productID: config.productID,
@@ -217,14 +229,17 @@ final class CallCenter: ObservableObject {
                         self.maVoAudioStarting = false
                         switch result {
                         case .success:
+                            djAudioLog("UAC audio started")
                             self.maVoAudio.setMediaEnabled(true)
                             self.lastActionError = nil
                         case .failure(let message):
+                            djAudioLog("UAC audio start failed: \(message)")
                             self.lastActionError = "MaVo 音频启动失败：\(message)"
                             self.maVoAudioCallID = nil
                         }
                     }
                 } catch {
+                    djAudioLog("audio preparation failed: \(error.localizedDescription)")
                     self.maVoAudioStarting = false
                     self.maVoAudioCallID = nil
                     self.lastActionError = "MaVo 音频准备失败：\(error.localizedDescription)"
@@ -258,4 +273,10 @@ final class CallCenter: ObservableObject {
         numberInput = number
         dial()
     }
+}
+
+
+private func djAudioLog(_ message: String) {
+    let line = "DJOneHub audio: \(message)\n"
+    FileHandle.standardError.write(Data(line.utf8))
 }

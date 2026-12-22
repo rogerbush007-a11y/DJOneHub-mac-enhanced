@@ -36,6 +36,9 @@ final class VoiceAudioService {
     private var capturePosition = 0.0
     private var captureSampleRate = 0.0
     private var captureConditioner = VoiceCaptureConditioner()
+    private var captureLogAt: UInt64 = 0
+    private var playbackLogAt: UInt64 = 0
+    private var micCallbackLogAt: UInt64 = 0
     private let recorder = MaVoCallRecorder()
     // Accessed only on ioQueue. A CoreAudio stop failure must retain the C
     // callback context until a later retry confirms IOProc quiescence.
@@ -330,6 +333,16 @@ final class VoiceAudioService {
                 failStart("语音启动已取消。")
                 return
             }
+            if self.engine?.isRunning != true {
+                djVoiceLog("audio engine stopped after UAC start; restarting")
+                self.stopAudioEngine()
+                do {
+                    voiceProcessingEnabled = try self.startAudioEngine(session: session)
+                } catch {
+                    failStart("无法重启 Mac 麦克风/扬声器：\(error.localizedDescription)")
+                    return
+                }
+            }
 
             mavo_uac_probe_flush_pcm(uac)
             self.stateLock.withLock {
@@ -352,6 +365,7 @@ final class VoiceAudioService {
             }
 
             let fatalError = self.runUACLoop(uac, session: session)
+            djVoiceLog("UAC loop exited fatal=\(fatalError ?? "none")")
             self.stateLock.withLock {
                 if self.activeUAC == uac {
                     self.activeUAC = nil
@@ -471,18 +485,11 @@ final class VoiceAudioService {
             engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
 
             let input = engine.inputNode
-            let voiceProcessingEnabled: Bool
-            do {
-                try input.setVoiceProcessingEnabled(true)
-                input.isVoiceProcessingBypassed = false
-                input.isVoiceProcessingAGCEnabled = true
-                voiceProcessingEnabled = input.isVoiceProcessingEnabled
-            } catch {
-                // Some split Bluetooth/USB device combinations cannot enter
-                // VoiceProcessingIO. Keep calls usable and rely on the local
-                // telephone-band conditioner instead.
-                voiceProcessingEnabled = false
-            }
+            // VoiceProcessingIO can stop the engine asynchronously on some
+            // macOS 15 + built-in mic/speaker combinations (no input tap or
+            // output callbacks run afterwards). Use the standard AUHAL path
+            // and rely on the local telephone-band conditioner instead.
+            let voiceProcessingEnabled = false
             let inputFormat = input.outputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
                 throw VoiceAudioError.microphoneUnavailable
@@ -499,6 +506,13 @@ final class VoiceAudioService {
             player.play()
             self.engine = engine
             self.player = player
+            let outputFormat = engine.outputNode.outputFormat(forBus: 0)
+            djVoiceLog(String(format: "audio engine started inputRate=%.0f inputChannels=%u voiceProcessing=%@ outputRate=%.0f outputChannels=%u running=%@ playing=%@",
+                              inputFormat.sampleRate, inputFormat.channelCount,
+                              NSString(string: voiceProcessingEnabled ? "yes" : "no"),
+                              outputFormat.sampleRate, outputFormat.channelCount,
+                              NSString(string: engine.isRunning ? "yes" : "no"),
+                              NSString(string: player.isPlaying ? "yes" : "no")))
             return voiceProcessingEnabled
         }
     }
@@ -517,6 +531,14 @@ final class VoiceAudioService {
     }
 
     private func copyMicrophoneSamples(_ buffer: AVAudioPCMBuffer, session: UInt64) {
+        let tapNow = DispatchTime.now().uptimeNanoseconds
+        if tapNow >= micCallbackLogAt {
+            micCallbackLogAt = tapNow + 2_000_000_000
+            djVoiceLog(String(format: "mic callback frames=%u channels=%u rate=%.0f floatData=%@ sessionOK=%@",
+                              buffer.frameLength, buffer.format.channelCount, buffer.format.sampleRate,
+                              NSString(string: buffer.floatChannelData != nil ? "yes" : "no"),
+                              NSString(string: isCurrentSession(session) ? "yes" : "no")))
+        }
         guard isCurrentSession(session) else { return }
         guard let channels = buffer.floatChannelData else { return }
         let frameCount = Int(buffer.frameLength)
@@ -539,6 +561,15 @@ final class VoiceAudioService {
     private func resampleAndQueue(_ samples: [Float], sampleRate: Double, session: UInt64) {
         let state = stateLock.withLock {
             (sessionGeneration == session, running, mediaEnabled, muted)
+        }
+        let tapNow = DispatchTime.now().uptimeNanoseconds
+        if tapNow >= captureLogAt {
+            captureLogAt = tapNow + 2_000_000_000
+            djVoiceLog(String(format: "mic tap samples=%d rate=%.0f sessionOK=%@ running=%@ mediaEnabled=%@",
+                              samples.count, sampleRate,
+                              NSString(string: state.0 ? "yes" : "no"),
+                              NSString(string: state.1 ? "yes" : "no"),
+                              NSString(string: state.2 ? "yes" : "no")))
         }
         guard state.0, state.1, state.2 else { return }
         if captureSampleRate != sampleRate {
@@ -584,6 +615,9 @@ final class VoiceAudioService {
         var outputProgressAt = inputProgressAt
         var mediaWasEnabled = false
         var muteWasEnabled = false
+        var sentUplinkFrames: UInt64 = 0
+        var receivedDownlinkFrames: UInt64 = 0
+        var telemetryAt = DispatchTime.now().uptimeNanoseconds
 
         while isActiveSession(session) {
             let state = stateLock.withLock {
@@ -622,6 +656,7 @@ final class VoiceAudioService {
             let uplinkFrames = takeUploadSamples(into: &uplinkSamples)
             var uplinkPCM = Data()
             if uplinkFrames > 0 {
+                sentUplinkFrames += UInt64(uplinkFrames)
                 uplinkPCM = uplinkSamples.prefix(uplinkFrames).withUnsafeBytes { Data($0) }
                 _ = uplinkSamples.withUnsafeBufferPointer { samples in
                     mavo_uac_probe_write_uplink_pcm16(
@@ -641,12 +676,31 @@ final class VoiceAudioService {
             }
             if downlinkFrames > 0 {
                 let frameCount = min(downlinkFrames, downlinkSamples.count)
+                receivedDownlinkFrames += UInt64(frameCount)
                 let byteCount = frameCount * MemoryLayout<Int16>.size
                 let pcm = downlinkSamples.withUnsafeBytes { bytes in
                     Data(bytes: bytes.baseAddress!, count: byteCount)
                 }
                 schedulePlayback(pcm, session: session)
                 recorder.enqueue(far: pcm, near: uplinkPCM)
+            }
+
+            let telemetryNow = DispatchTime.now().uptimeNanoseconds
+            if telemetryNow >= telemetryAt {
+                telemetryAt = telemetryNow + 2_000_000_000
+                djVoiceLog(String(
+                    format: "telemetry engineRunning=%@ inCb=%llu outCb=%llu inFrames=%llu outFrames=%llu sentUplink=%llu recvDownlink=%llu inputSamples=%llu signalSamples=%llu inputPeak=%u",
+                    NSString(string: self.engine?.isRunning == true ? "yes" : "no"),
+                    mavo_uac_probe_input_callbacks(uac),
+                    mavo_uac_probe_output_callbacks(uac),
+                    mavo_uac_probe_input_frames(uac),
+                    mavo_uac_probe_output_frames(uac),
+                    sentUplinkFrames,
+                    receivedDownlinkFrames,
+                    mavo_uac_probe_input_total_samples(uac),
+                    mavo_uac_probe_input_signal_samples(uac),
+                    mavo_uac_probe_input_peak_pcm16(uac)
+                ))
             }
 
             if mavo_uac_probe_is_running(uac) == 0 {
@@ -792,6 +846,14 @@ final class VoiceAudioService {
                     guard let self, self.isCurrentSession(session) else { return }
                     self.scheduledPlaybackFrames = max(0, self.scheduledPlaybackFrames - frames)
                 }
+            }
+            let playNow = DispatchTime.now().uptimeNanoseconds
+            if playNow >= self.playbackLogAt {
+                self.playbackLogAt = playNow + 2_000_000_000
+                djVoiceLog(String(format: "playback scheduled frames=%d queued=%d engineRunning=%@ playerPlaying=%@",
+                                  frames, self.scheduledPlaybackFrames,
+                                  NSString(string: self.engine?.isRunning == true ? "yes" : "no"),
+                                  NSString(string: player.isPlaying ? "yes" : "no")))
             }
         }
     }
@@ -971,6 +1033,7 @@ final class VoiceAudioService {
 
     private func reportUACError(_ message: String, session: UInt64) {
         guard isCurrentSession(session) else { return }
+        djVoiceLog("UAC error: \(message)")
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isCurrentSession(session) else { return }
             self.onError?(message)
@@ -1001,4 +1064,10 @@ private extension NSLock {
         defer { unlock() }
         return try body()
     }
+}
+
+
+private func djVoiceLog(_ message: String) {
+    let line = "DJOneHub audio: \(message)\n"
+    FileHandle.standardError.write(Data(line.utf8))
 }

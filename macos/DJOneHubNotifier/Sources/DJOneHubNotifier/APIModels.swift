@@ -187,7 +187,17 @@ struct DJOneHubAPI: Sendable {
 
     private static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+            if let date = parseDJOneHubISO8601Date(raw) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO8601 date: \(raw)"
+            )
+        }
         return decoder
     }()
 
@@ -795,4 +805,39 @@ extension DJOneHubAPI {
             ]
         )
     }
+}
+
+
+// Go's time.Time JSON encoding uses RFC3339Nano, which may include up to nine
+// fractional-second digits. JSONDecoder's built-in .iso8601 strategy rejects
+// fractional seconds, so accept both plain and fractional forms here.
+private func parseDJOneHubISO8601Date(_ raw: String) -> Date? {
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    if let date = plain.date(from: raw) {
+        return date
+    }
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: raw) {
+        return date
+    }
+    guard let dot = raw.firstIndex(of: ".") else {
+        return nil
+    }
+    let fractionalStart = raw.index(after: dot)
+    var fractionalEnd = fractionalStart
+    while fractionalEnd < raw.endIndex, raw[fractionalEnd].isNumber {
+        fractionalEnd = raw.index(after: fractionalEnd)
+    }
+    let digits = raw[fractionalStart..<fractionalEnd]
+    guard !digits.isEmpty else {
+        return nil
+    }
+    var millis = String(digits.prefix(3))
+    while millis.count < 3 {
+        millis.append("0")
+    }
+    let normalized = String(raw[..<dot]) + "." + millis + String(raw[fractionalEnd...])
+    return fractional.date(from: normalized)
 }

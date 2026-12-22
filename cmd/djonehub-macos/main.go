@@ -327,6 +327,7 @@ func main() {
 				smsReassembler:   smscodec.NewReassembler(),
 				callPollInterval: 3 * time.Second,
 				audio:            newAudioRouter(),
+				swiftAudioHost:   true,
 				webConsole:       webConsole,
 			}
 			if usbDevice != nil {
@@ -387,6 +388,7 @@ func main() {
 		smsPollInterval: 8 * time.Second, smsAutoCleanupME: true,
 		callPollInterval: 3 * time.Second,
 		audio:            newAudioRouter(),
+		swiftAudioHost:   true,
 		webConsole:       webConsole,
 	}
 	manager.SetSMSCallback(instance.recordSMS)
@@ -2074,6 +2076,52 @@ type macNetworkService struct {
 	Disabled     bool
 }
 
+// preferWiFiOverCellular keeps macOS from selecting the USB 4G adapter as the
+// default route while Wi-Fi is available. macOS picks the default route by
+// network service order; new USB services may be inserted ahead of Wi-Fi.
+func preferWiFiOverCellular() error {
+	services, err := discoverMacNetworkServices()
+	if err != nil {
+		return err
+	}
+	order, changed := networkServiceOrderWithWiFiFirst(services)
+	if !changed {
+		return nil
+	}
+	args := append([]string{"-ordernetworkservices"}, order...)
+	out, err := exec.Command("/usr/sbin/networksetup", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("prefer Wi-Fi over 4G: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func networkServiceOrderWithWiFiFirst(services []macNetworkService) ([]string, bool) {
+	names := make([]string, 0, len(services))
+	firstWiFi := -1
+	firstCellular := -1
+	for i, service := range services {
+		names = append(names, service.Name)
+		if firstWiFi < 0 && strings.EqualFold(strings.TrimSpace(service.HardwarePort), "Wi-Fi") {
+			firstWiFi = i
+		}
+		if firstCellular < 0 && isDJICellularService(service) {
+			firstCellular = i
+		}
+	}
+	if firstWiFi < 0 || firstCellular < 0 || firstWiFi < firstCellular {
+		return names, false
+	}
+	remaining := make([]string, 0, len(names)-1)
+	remaining = append(remaining, names[:firstWiFi]...)
+	remaining = append(remaining, names[firstWiFi+1:]...)
+	ordered := make([]string, 0, len(names))
+	ordered = append(ordered, remaining[:firstCellular]...)
+	ordered = append(ordered, names[firstWiFi])
+	ordered = append(ordered, remaining[firstCellular:]...)
+	return ordered, true
+}
+
 func discoverMacNetworkServices() ([]macNetworkService, error) {
 	out, err := exec.Command("/usr/sbin/networksetup", "-listnetworkserviceorder").CombinedOutput()
 	if err != nil {
@@ -2183,6 +2231,9 @@ func (a *app) ensureCellularDHCP() {
 			return
 		}
 		log.Printf("cellular DHCP repair: created network service %s on %s", target, device)
+	}
+	if err := preferWiFiOverCellular(); err != nil {
+		log.Printf("cellular DHCP repair: %v", err)
 	}
 	if _, err := readMacIPv4ServiceInfo(target); err == nil {
 		return

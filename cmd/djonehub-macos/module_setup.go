@@ -160,13 +160,19 @@ func (a *app) inspectModuleSetup() moduleSetupStatus {
 		}
 		return moduleSetupStatus{State: "unsupported", Summary: "无法识别模块 USB 配置", Detail: err.Error(), UpdatedAt: time.Now().Format(time.RFC3339)}
 	}
-	if composition.isCallAudioCapable() {
+	if composition.isUACTarget() {
 		imsResponse, imsErr := a.runATCommand(`AT+QCFG="ims"`, 3*time.Second)
 		imsConfig, volteCapability, parseErr := parseIMSConfiguration(imsResponse)
 		if imsErr == nil && parseErr == nil && imsConfig == 1 && volteCapability == 1 {
 			return moduleSetupStatus{State: "ready", Summary: "模块已具备通话音频与 VoLTE 能力", Detail: composition.command(), UpdatedAt: time.Now().Format(time.RFC3339)}
 		}
 		return moduleSetupStatus{State: "needs_initialization", Summary: "模块音频已就绪，需要启用 VoLTE", Detail: composition.command(), CanInitialize: true, RequiresConfirmation: true, UpdatedAt: time.Now().Format(time.RFC3339)}
+	}
+	if composition.isLegacyUACTarget() {
+		// The legacy tuple exposes USB Audio but not the ADB interface that
+		// deploys the module-side voice runtime. It must go through the
+		// confirmation-gated setup so ADB can be unlocked and enabled.
+		return moduleSetupStatus{State: "needs_initialization", Summary: "模块音频已就绪，需要启用 USB ADB 才能通话", Detail: composition.command(), CanInitialize: true, RequiresConfirmation: true, UpdatedAt: time.Now().Format(time.RFC3339)}
 	}
 	if composition.isFactoryDJI() {
 		return moduleSetupStatus{State: "needs_initialization", Summary: "发现原始 USB 配置，可启用通话支持", Detail: composition.command(), CanInitialize: true, RequiresConfirmation: true, UpdatedAt: time.Now().Format(time.RFC3339)}
@@ -276,21 +282,53 @@ func (a *app) runModuleSetup() {
 		a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "无法保存模块回滚备份", Detail: err.Error()})
 		return
 	}
-	// Preserve either observed UAC layout. Legacy UAC already exposes the
-	// module audio interface, so forcing its ADB flag to 1 provides no benefit
-	// and some firmware keeps the flag unchanged despite returning OK.
-	if !original.isCallAudioCapable() {
-		target := usbComposition{VendorID: quectelUSBVendorID, ProductID: quectelUSBProductID, Flags: []int{1, 1, 1, 1, 1, 1, 1}}
-		write, err := a.runATCommand(target.command(), 8*time.Second)
-		if err != nil || atResponseIsError(write) {
-			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "模块拒绝 USB 音频配置", Detail: firstNonEmpty(errString(err), write), BackupPath: backupPath})
+	target := usbComposition{VendorID: quectelUSBVendorID, ProductID: quectelUSBProductID, Flags: []int{1, 1, 1, 1, 1, 1, 1}}
+	actual := original
+	if actual.command() != target.command() {
+		updated, err := a.writeModuleUSBComposition(target)
+		if err != nil {
+			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "模块拒绝 USB 音频配置", Detail: err.Error(), BackupPath: backupPath})
 			return
 		}
-		readBack, err := a.runATCommand(`AT+QCFG="USBCFG"`, 5*time.Second)
-		actual, parseErr := parseUSBComposition(readBack)
-		if err != nil || parseErr != nil || !actual.isCallAudioCapable() {
-			detail := firstNonEmpty(errString(err), errString(parseErr), readBack)
-			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "USB 配置回读未确认，未重启模块", Detail: detail, BackupPath: backupPath})
+		actual = updated
+	}
+	if !actual.isUACTarget() {
+		// Some QDC507 firmware returns OK for an ADB-enabled USBCFG write but
+		// silently keeps the ADB bit at 0 until AT+QADBKEY has unlocked it.
+		if err := a.unlockModuleADB(); err != nil {
+			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "无法启用模块 USB ADB 接口", Detail: firstNonEmpty(err.Error(), actual.command()), BackupPath: backupPath})
+			return
+		}
+		updated, err := a.writeModuleUSBComposition(target)
+		if err != nil {
+			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "USB 配置回读未确认，未重启模块", Detail: err.Error(), BackupPath: backupPath})
+			return
+		}
+		actual = updated
+	}
+	if !actual.isUACTarget() {
+		a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "USB ADB 位未生效，模块可能不支持 ADB", Detail: actual.command(), BackupPath: backupPath})
+		return
+	}
+	usbNetResponse, err := a.runModuleSetupAT(`AT+QCFG="usbnet"`, 4*time.Second)
+	if err != nil {
+		a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "无法读取模块联网模式", Detail: err.Error(), BackupPath: backupPath})
+		return
+	}
+	usbNetMode := parseUSBNetMode(usbNetResponse)
+	if usbNetMode != "1" {
+		if usbNetMode != "0" {
+			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "模块 usbnet 不是可初始化的 0 或 1，未重启模块", Detail: strings.TrimSpace(usbNetResponse), BackupPath: backupPath})
+			return
+		}
+		usbNetWrite, err := a.runModuleSetupAT(`AT+QCFG="usbnet",1`, 5*time.Second)
+		if err != nil || atResponseIsError(usbNetWrite) {
+			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "模块拒绝 CDC-ECM 联网配置", Detail: firstNonEmpty(errString(err), usbNetWrite), BackupPath: backupPath})
+			return
+		}
+		usbNetVerify, err := a.runModuleSetupAT(`AT+QCFG="usbnet"`, 4*time.Second)
+		if err != nil || parseUSBNetMode(usbNetVerify) != "1" {
+			a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "CDC-ECM 写入回读未确认，未重启模块", Detail: firstNonEmpty(errString(err), usbNetVerify), BackupPath: backupPath})
 			return
 		}
 	}
@@ -310,19 +348,44 @@ func (a *app) runModuleSetup() {
 		a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "IMS 写入回读未确认，未重启模块", Detail: firstNonEmpty(errString(err), errString(imsParseErr), imsReadBack), BackupPath: backupPath})
 		return
 	}
+	// Final exact read-back before the one controlled restart.
+	finalResponse, err := a.runModuleSetupAT(`AT+QCFG="USBCFG"`, 5*time.Second)
+	if err != nil {
+		a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "重启前无法确认 USB 配置", Detail: err.Error(), BackupPath: backupPath})
+		return
+	}
+	finalConfig, parseErr := parseUSBComposition(finalResponse)
+	if parseErr != nil || !finalConfig.isUACTarget() {
+		a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "重启前 USB 配置未包含 ADB 接口", Detail: firstNonEmpty(errString(parseErr), finalResponse), BackupPath: backupPath})
+		return
+	}
 	a.setModuleSetup(moduleSetupStatus{State: "restarting", Summary: "模块正在重启并重新识别", BackupPath: backupPath})
 	if _, err := a.runATCommand("AT+CFUN=1,1", 4*time.Second); err != nil {
 		a.setModuleSetup(moduleSetupStatus{State: "failed", Summary: "模块重启命令失败", Detail: err.Error(), BackupPath: backupPath})
 		return
 	}
 	a.markUSBATDetached("first-use module setup reboot")
+	lastReason := ""
 	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
 		if err := a.ensureUSBAT(); err != nil {
+			lastReason = err.Error()
 			continue
 		}
 		imsResponse, imsErr := a.runATCommand(`AT+QCFG="ims"`, 4*time.Second)
 		imsConfig, volteCapability, imsParseErr := parseIMSConfiguration(imsResponse)
 		if imsErr != nil || imsParseErr != nil || imsConfig != 1 || volteCapability != 1 {
+			lastReason = "IMS/VoLTE 尚未就绪"
+			continue
+		}
+		configResponse, cfgErr := a.runATCommand(`AT+QCFG="USBCFG"`, 4*time.Second)
+		config, cfgParseErr := parseUSBComposition(configResponse)
+		if cfgErr != nil || cfgParseErr != nil || !config.isUACTarget() {
+			lastReason = "USB ADB/音频配置回读未确认"
+			continue
+		}
+		netResponse, netErr := a.runATCommand(`AT+QCFG="usbnet"`, 4*time.Second)
+		if netErr != nil || parseUSBNetMode(netResponse) != "1" {
+			lastReason = "usbnet 未处于 CDC-ECM 模式"
 			continue
 		}
 		a.setModuleSetup(moduleSetupStatus{State: "verifying", Summary: "正在验证 4G、短信与通话路由", BackupPath: backupPath})
@@ -335,7 +398,31 @@ func (a *app) runModuleSetup() {
 			return
 		}
 	}
-	a.rollbackModuleSetup(original, backupPath, "通话路由未在 90 秒内验证")
+	if lastReason != "" {
+		lastReason = "通话支持未在 90 秒内验证：" + lastReason
+	} else {
+		lastReason = "通话路由未在 90 秒内验证"
+	}
+	a.rollbackModuleSetup(original, backupPath, lastReason)
+}
+
+func (a *app) writeModuleUSBComposition(target usbComposition) (usbComposition, error) {
+	write, err := a.runModuleSetupAT(target.command(), 8*time.Second)
+	if err != nil {
+		return usbComposition{}, err
+	}
+	if atResponseIsError(write) {
+		return usbComposition{}, fmt.Errorf("模块拒绝 USB 配置: %s", strings.TrimSpace(write))
+	}
+	readBack, err := a.runModuleSetupAT(`AT+QCFG="USBCFG"`, 5*time.Second)
+	if err != nil {
+		return usbComposition{}, err
+	}
+	actual, err := parseUSBComposition(readBack)
+	if err != nil {
+		return usbComposition{}, fmt.Errorf("%w: %s", err, strings.TrimSpace(readBack))
+	}
+	return actual, nil
 }
 
 func parseIMSConfiguration(response string) (configuration int, volteCapability int, err error) {
