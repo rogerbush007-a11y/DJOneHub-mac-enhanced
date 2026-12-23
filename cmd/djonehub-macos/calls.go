@@ -12,15 +12,20 @@ import (
 )
 
 type callRecord struct {
-	ID        string     `json:"id"`
-	Index     int        `json:"index"`
-	Direction string     `json:"direction"`
-	State     string     `json:"state"`
-	Number    string     `json:"number,omitempty"`
-	StartedAt time.Time  `json:"started_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
-	Missed    bool       `json:"missed"`
+	ID          string     `json:"id"`
+	Index       int        `json:"index"`
+	Direction   string     `json:"direction"`
+	State       string     `json:"state"`
+	Number      string     `json:"number,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
+	Missed      bool       `json:"missed"`
+	SimID       *int64     `json:"sim_id,omitempty"`
+	Interrupted bool       `json:"interrupted,omitempty"`
+
+	sessionID    *int64
+	attributable bool
 }
 
 type parsedCall struct {
@@ -157,6 +162,7 @@ func (a *app) applyCallPoll(calls []parsedCall, now time.Time) {
 
 	a.callMu.Lock()
 	var notify *callRecord
+	var endedRecord *callRecord
 	callEnded := false
 	if selected == nil {
 		if a.activeCall != nil {
@@ -168,6 +174,8 @@ func (a *app) applyCallPoll(calls []parsedCall, now time.Time) {
 			log.Printf("call ended: number=%q state=%q direction=%q duration=%s",
 				a.activeCall.Number, a.activeCall.State, a.activeCall.Direction,
 				now.Sub(a.activeCall.StartedAt).Round(time.Second))
+			copy := *a.activeCall
+			endedRecord = &copy
 			a.callHistory = append([]callRecord{*a.activeCall}, a.callHistory...)
 			if len(a.callHistory) > 100 {
 				a.callHistory = a.callHistory[:100]
@@ -178,6 +186,9 @@ func (a *app) applyCallPoll(calls []parsedCall, now time.Time) {
 			callEnded = true
 		}
 		a.callMu.Unlock()
+		if endedRecord != nil {
+			a.persistCallRecord(*endedRecord)
+		}
 		a.callMu.RLock()
 		swiftAudioHost := a.swiftAudioHost
 		a.callMu.RUnlock()
@@ -196,16 +207,24 @@ func (a *app) applyCallPoll(calls []parsedCall, now time.Time) {
 	}
 
 	if a.activeCall == nil || a.activeCall.Index != selected.Index || a.activeCall.Direction != selected.Direction {
+		simID, sessionID, attributable := a.eventSIMForTime(now)
 		record := &callRecord{
-			ID:        fmt.Sprintf("%d-%d", now.UnixMilli(), selected.Index),
-			Index:     selected.Index,
-			Direction: selected.Direction,
-			State:     selected.State,
-			Number:    selected.Number,
-			StartedAt: now,
-			UpdatedAt: now,
+			ID:           fmt.Sprintf("%d-%d", now.UnixMilli(), selected.Index),
+			Index:        selected.Index,
+			Direction:    selected.Direction,
+			State:        selected.State,
+			Number:       selected.Number,
+			StartedAt:    now,
+			UpdatedAt:    now,
+			SimID:        simID,
+			sessionID:    sessionID,
+			attributable: attributable,
 		}
 		a.activeCall = record
+		saved := *record
+		a.callMu.Unlock()
+		a.persistCallRecord(saved)
+		a.callMu.Lock()
 		log.Printf("call started: number=%q state=%q direction=%q", selected.Number, selected.State, selected.Direction)
 		if selected.Direction == "incoming" && (selected.State == "incoming" || selected.State == "waiting") {
 			copy := *record
@@ -222,6 +241,10 @@ func (a *app) applyCallPoll(calls []parsedCall, now time.Time) {
 		if selected.Number != "" {
 			a.activeCall.Number = selected.Number
 		}
+		saved := *a.activeCall
+		a.callMu.Unlock()
+		a.persistCallRecord(saved)
+		a.callMu.Lock()
 		if selected.Direction == "incoming" && !wasRinging &&
 			(selected.State == "incoming" || selected.State == "waiting") {
 			copy := *a.activeCall
@@ -312,6 +335,11 @@ func (a *app) callStatus(w http.ResponseWriter, _ *http.Request) {
 		active = &copy
 	}
 	history := append([]callRecord(nil), a.callHistory...)
+	if a.store != nil {
+		if stored, err := a.storedCallHistory(250); err == nil {
+			history = stored
+		}
+	}
 	audioRunning := false
 	var audioFarPeak, audioNearPeak float64
 	audioError := ""

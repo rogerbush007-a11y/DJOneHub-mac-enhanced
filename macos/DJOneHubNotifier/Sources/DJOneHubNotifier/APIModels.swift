@@ -10,13 +10,304 @@ struct CallRecord: Codable, Equatable, Sendable, Identifiable {
     let updatedAt: Date
     let endedAt: Date?
     let missed: Bool
+    let simID: Int64?
+    let interrupted: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, index, direction, state, number, missed
+        case id, index, direction, state, number, missed, interrupted
         case startedAt = "started_at"
         case updatedAt = "updated_at"
         case endedAt = "ended_at"
+        case simID = "sim_id"
     }
+}
+
+// MARK: - 本地持久化模型（SIM / 短信会话 / 通讯录 / 通话 / 录音）
+
+struct SIMInfo: Codable, Equatable, Sendable, Identifiable {
+    let id: Int64
+    let iccid: String
+    let imsi: String?
+    let eid: String?
+    let ownNumber: String?
+    let displayName: String?
+    let profileName: String?
+    let operatorName: String?
+    let isESIM: Bool
+    let firstSeen: Date
+    let lastSeen: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id, iccid, imsi, eid
+        case ownNumber = "own_number"
+        case displayName = "display_name"
+        case profileName = "profile_name"
+        case operatorName = "operator"
+        case isESIM = "is_esim"
+        case firstSeen = "first_seen"
+        case lastSeen = "last_seen"
+    }
+
+    var label: String {
+        let alias = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !alias.isEmpty { return alias }
+        let profile = profileName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !profile.isEmpty { return profile }
+        let suffix = String(iccid.suffix(4))
+        let op = operatorName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return op.isEmpty ? "SIM •••\(suffix)" : "\(op) •••\(suffix)"
+    }
+}
+
+struct SIMListResponse: Codable, Sendable {
+    let sims: [SIMInfo]
+    let activeSimID: Int64?
+    let state: String?
+
+    enum CodingKeys: String, CodingKey {
+        case sims, state
+        case activeSimID = "active_sim_id"
+    }
+}
+
+struct MessageRecord: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let simID: Int64?
+    let sessionID: Int64?
+    let peerRaw: String
+    let peerNormalized: String
+    let direction: String
+    let body: String
+    let occurredAt: Date
+    let storedAt: Date?
+    let updatedAt: Date?
+    let code: String?
+    let source: String?
+    let clientRequestID: String?
+    let status: String
+    let error: String?
+    let segments: Int?
+
+    var isOutgoing: Bool { direction == "outgoing" }
+    var displayDate: Date { occurredAt }
+
+    enum CodingKeys: String, CodingKey {
+        case id, direction, body, code, source, status, error, segments
+        case simID = "sim_id"
+        case sessionID = "session_id"
+        case peerRaw = "peer_raw"
+        case peerNormalized = "peer_normalized"
+        case occurredAt = "occurred_at"
+        case storedAt = "stored_at"
+        case updatedAt = "updated_at"
+        case clientRequestID = "client_request_id"
+    }
+}
+
+struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
+    let simID: Int64?
+    let peerRaw: String
+    let peerNormalized: String
+    let lastBody: String
+    let lastDirection: String
+    let lastOccurredAt: Date
+    let lastMessageID: String
+    let messageCount: Int
+    let unreadCount: Int
+
+    var id: String { "\(simID.map(String.init) ?? "unknown")|\(peerNormalized)" }
+    var isUnknownSim: Bool { simID == nil }
+
+    enum CodingKeys: String, CodingKey {
+        case simID = "sim_id"
+        case peerRaw = "peer_raw"
+        case peerNormalized = "peer_normalized"
+        case lastBody = "last_body"
+        case lastDirection = "last_direction"
+        case lastOccurredAt = "last_occurred_at"
+        case lastMessageID = "last_message_id"
+        case messageCount = "message_count"
+        case unreadCount = "unread_count"
+    }
+}
+
+struct MessageThreadsResponse: Codable, Sendable {
+    let threads: [ThreadSummary]
+}
+
+struct MessageThreadResponse: Codable, Sendable {
+    let messages: [MessageRecord]
+    let hasMore: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case messages
+        case hasMore = "has_more"
+    }
+}
+
+struct MessageSendResponse: Codable, Sendable {
+    let sent: Bool
+    let segments: Int?
+    let duplicate: Bool?
+    let message: MessageRecord?
+}
+
+struct MessageDeleteResponse: Codable, Sendable {
+    let deleted: Int
+}
+
+struct LocalContactDTO: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let name: String
+    let givenName: String?
+    let familyName: String?
+    let organization: String?
+    let note: String?
+    let phones: [String]
+    let emails: [String]
+    let photoData: Data?
+    let sources: [String]?
+    let updatedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, phones, emails, note, organization, sources
+        case givenName = "given_name"
+        case familyName = "family_name"
+        case photoData = "photo_data"
+        case updatedAt = "updated_at"
+    }
+}
+
+struct ContactsResponse: Codable, Sendable {
+    let contacts: [LocalContactDTO]
+}
+
+struct ContactInputPayload: Encodable, Sendable {
+    let name: String
+    let givenName: String?
+    let familyName: String?
+    let organization: String?
+    let note: String?
+    let phones: [String]
+    let emails: [String]
+    let photoData: Data?
+
+    enum CodingKeys: String, CodingKey {
+        case name, phones, emails, note, organization
+        case givenName = "given_name"
+        case familyName = "family_name"
+        case photoData = "photo_data"
+    }
+}
+
+struct SystemContactPhonePayload: Encodable, Sendable {
+    let number: String
+    let label: String
+}
+
+struct SystemContactEmailPayload: Encodable, Sendable {
+    let email: String
+    let label: String
+}
+
+struct SystemContactPayload: Encodable, Sendable {
+    let identifier: String
+    let name: String
+    let givenName: String
+    let familyName: String
+    let organization: String
+    let phones: [SystemContactPhonePayload]
+    let emails: [SystemContactEmailPayload]
+    let photoData: Data?
+
+    enum CodingKeys: String, CodingKey {
+        case identifier, name, phones, emails, organization
+        case givenName = "given_name"
+        case familyName = "family_name"
+        case photoData = "photo_data"
+    }
+}
+
+struct ContactSyncResult: Codable, Sendable {
+    let added: Int
+    let updated: Int
+    let deactivated: Int
+    let deleted: Int
+}
+
+struct SIMPhonebookImportResponse: Codable, Sendable {
+    let storages: [SIMPhonebookStorageResult]
+}
+
+struct SIMPhonebookStorageResult: Codable, Sendable {
+    let storage: String
+    let used: Int
+    let total: Int
+    let `import`: SIMPhonebookImportCounts
+}
+
+struct SIMPhonebookImportCounts: Codable, Sendable {
+    let total: Int
+    let imported: Int
+    let skipped: Int
+    let created: Int
+    let linked: Int
+}
+
+struct SIMPhonebookWriteItem: Encodable, Sendable {
+    let contactID: String?
+    let name: String?
+    let number: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, number
+        case contactID = "contact_id"
+    }
+}
+
+struct SIMPhonebookExportResponse: Codable, Sendable {
+    let written: Int?
+    let storage: String?
+    let indices: [Int]?
+}
+
+struct SIMPhonebookExportRequest: Encodable, Sendable {
+    let storage: String
+    let items: [SIMPhonebookWriteItem]
+}
+
+struct RecordingRecord: Codable, Equatable, Sendable, Identifiable {
+    let id: Int64
+    let callID: String?
+    let simID: Int64?
+    let fileName: String
+    let startedAt: Date
+    let durationMS: Int64?
+    let sizeBytes: Int64?
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case callID = "call_id"
+        case simID = "sim_id"
+        case fileName = "file_name"
+        case startedAt = "started_at"
+        case durationMS = "duration_ms"
+        case sizeBytes = "size_bytes"
+        case createdAt = "created_at"
+    }
+}
+
+struct RecordingsResponse: Codable, Sendable {
+    let recordings: [RecordingRecord]
+}
+
+struct CallsHistoryResponse: Codable, Sendable {
+    let calls: [CallRecord]
+}
+
+struct DeleteCountResponse: Codable, Sendable {
+    let deleted: Int?
 }
 
 struct CallStatus: Codable, Sendable {
@@ -185,9 +476,25 @@ private struct APIErrorPayload: Decodable {
 struct DJOneHubAPI: Sendable {
     let baseURL: URL
 
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
     private static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+            if let date = parseDJOneHubISO8601Date(raw) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO8601 date: \(raw)"
+            )
+        }
         return decoder
     }()
 
@@ -325,7 +632,7 @@ extension DJOneHubAPI {
         var request = URLRequest(url: baseURL.appending(path: "api/sms/send"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["phone": phone, "message": message])
+        request.httpBody = try Self.encoder.encode(["phone": phone, "message": message])
         request.timeoutInterval = 8
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -347,7 +654,7 @@ extension DJOneHubAPI {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        request.httpBody = try Self.encoder.encode(body)
         request.timeoutInterval = 8
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -360,7 +667,7 @@ extension DJOneHubAPI {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        request.httpBody = try Self.encoder.encode(body)
         request.timeoutInterval = 5
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -378,7 +685,7 @@ extension DJOneHubAPI {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        request.httpBody = try Self.encoder.encode(body)
         request.timeoutInterval = timeout
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -794,5 +1101,303 @@ extension DJOneHubAPI {
                 "aid": aid,
             ]
         )
+    }
+}
+
+
+// Go's time.Time JSON encoding uses RFC3339Nano, which may include up to nine
+// fractional-second digits. JSONDecoder's built-in .iso8601 strategy rejects
+// fractional seconds, so accept both plain and fractional forms here.
+private func parseDJOneHubISO8601Date(_ raw: String) -> Date? {
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    if let date = plain.date(from: raw) {
+        return date
+    }
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: raw) {
+        return date
+    }
+    guard let dot = raw.firstIndex(of: ".") else {
+        return nil
+    }
+    let fractionalStart = raw.index(after: dot)
+    var fractionalEnd = fractionalStart
+    while fractionalEnd < raw.endIndex, raw[fractionalEnd].isNumber {
+        fractionalEnd = raw.index(after: fractionalEnd)
+    }
+    let digits = raw[fractionalStart..<fractionalEnd]
+    guard !digits.isEmpty else {
+        return nil
+    }
+    var millis = String(digits.prefix(3))
+    while millis.count < 3 {
+        millis.append("0")
+    }
+    let normalized = String(raw[..<dot]) + "." + millis + String(raw[fractionalEnd...])
+    return fractional.date(from: normalized)
+}
+
+// MARK: - 本地持久化接口
+
+private struct ThreadReadPayload: Encodable, Sendable {
+    let simID: Int64?
+    let unknownSim: Bool
+    let peer: String
+
+    enum CodingKeys: String, CodingKey {
+        case peer
+        case simID = "sim_id"
+        case unknownSim = "unknown_sim"
+    }
+}
+
+private struct MessageSendPayload: Encodable, Sendable {
+    let phone: String
+    let message: String
+    let clientRequestID: String
+
+    enum CodingKeys: String, CodingKey {
+        case phone, message
+        case clientRequestID = "client_request_id"
+    }
+}
+
+private struct DeleteMessagesPayload: Encodable, Sendable {
+    let scope: String
+    let simID: Int64?
+    let unknownSim: Bool
+    let ids: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case scope, ids
+        case simID = "sim_id"
+        case unknownSim = "unknown_sim"
+    }
+}
+
+private struct ContactResolveResponse: Codable, Sendable {
+    let contact: LocalContactDTO?
+}
+
+private struct RecordingRegisterPayload: Encodable, Sendable {
+    let fileName: String
+    let callID: String?
+    let simID: Int64?
+    let startedAt: Date
+    let durationMS: Int64?
+    let sizeBytes: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case fileName = "file_name"
+        case callID = "call_id"
+        case simID = "sim_id"
+        case startedAt = "started_at"
+        case durationMS = "duration_ms"
+        case sizeBytes = "size_bytes"
+    }
+}
+
+extension DJOneHubAPI {
+    private func requestURL(_ path: String, query: [URLQueryItem] = []) -> URL {
+        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            return baseURL.appending(path: path)
+        }
+        var basePath = comps.path
+        if !basePath.hasSuffix("/") { basePath += "/" }
+        comps.path = basePath + path
+        if !query.isEmpty {
+            comps.queryItems = query.filter { $0.value != nil }
+        }
+        return comps.url ?? baseURL.appending(path: path)
+    }
+
+    private func getQuery<T: Decodable>(_ path: String, _ query: [URLQueryItem] = []) async throws -> T {
+        var request = URLRequest(url: requestURL(path, query: query))
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 8
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            let message = (try? Self.decoder.decode(APIErrorPayload.self, from: data))?.error
+            throw APIError.http(http.statusCode, message)
+        }
+        return try Self.decoder.decode(T.self, from: data)
+    }
+
+    private func sendDecoded<Response: Decodable, Body: Encodable>(
+        method: String,
+        path: String,
+        body: Body,
+        timeout: TimeInterval = 10
+    ) async throws -> Response {
+        var request = URLRequest(url: requestURL(path))
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encoder.encode(body)
+        request.timeoutInterval = timeout
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            let message = (try? Self.decoder.decode(APIErrorPayload.self, from: data))?.error
+            throw APIError.http(http.statusCode, message)
+        }
+        return try Self.decoder.decode(Response.self, from: data)
+    }
+
+    // SIM
+    func sims() async throws -> SIMListResponse {
+        try await getQuery("api/sims")
+    }
+
+    func renameSIM(id: Int64, displayName: String) async throws -> SIMInfo {
+        try await sendDecoded(method: "PATCH", path: "api/sims/\(id)", body: ["display_name": displayName])
+    }
+
+    // Messages
+    func messageThreads(simID: Int64? = nil, unknownSim: Bool = false) async throws -> [ThreadSummary] {
+        var query = [URLQueryItem(name: "limit", value: "300")]
+        if unknownSim {
+            query.append(URLQueryItem(name: "unknown", value: "1"))
+        } else if let simID {
+            query.append(URLQueryItem(name: "sim_id", value: String(simID)))
+        }
+        let response: MessageThreadsResponse = try await getQuery("api/messages/threads", query)
+        return response.threads
+    }
+
+    func messageThread(
+        simID: Int64?,
+        unknownSim: Bool,
+        peer: String,
+        before: Date? = nil,
+        limit: Int = 200
+    ) async throws -> MessageThreadResponse {
+        var query = [
+            URLQueryItem(name: "peer", value: peer),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        if unknownSim || simID == nil {
+            query.append(URLQueryItem(name: "unknown", value: "1"))
+        } else if let simID {
+            query.append(URLQueryItem(name: "sim_id", value: String(simID)))
+        }
+        if let before {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            query.append(URLQueryItem(name: "before", value: formatter.string(from: before)))
+        }
+        return try await getQuery("api/messages/thread", query)
+    }
+
+    func markThreadRead(simID: Int64?, unknownSim: Bool, peer: String) async throws {
+        let payload = ThreadReadPayload(simID: unknownSim ? nil : simID, unknownSim: unknownSim || simID == nil, peer: peer)
+        try await post(path: "api/messages/thread/read", body: payload)
+    }
+
+    func sendMessage(phone: String, message: String, clientRequestID: String) async throws -> MessageSendResponse {
+        try await sendDecoded(
+            method: "POST",
+            path: "api/messages/send",
+            body: MessageSendPayload(phone: phone, message: message, clientRequestID: clientRequestID),
+            timeout: 60
+        )
+    }
+
+    func deleteLocalMessages(
+        scope: String,
+        simID: Int64? = nil,
+        unknownSim: Bool = false,
+        ids: [String]? = nil
+    ) async throws -> MessageDeleteResponse {
+        try await sendDecoded(
+            method: "DELETE",
+            path: "api/messages",
+            body: DeleteMessagesPayload(scope: scope, simID: simID, unknownSim: unknownSim, ids: ids)
+        )
+    }
+
+    // Contacts
+    func contacts(query: String = "") async throws -> [LocalContactDTO] {
+        var items: [URLQueryItem] = []
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "query", value: query))
+        }
+        let response: ContactsResponse = try await getQuery("api/contacts", items)
+        return response.contacts
+    }
+
+    func createContact(_ payload: ContactInputPayload) async throws -> LocalContactDTO {
+        try await postDecoded(path: "api/contacts", body: payload)
+    }
+
+    func updateContact(id: String, payload: ContactInputPayload) async throws -> LocalContactDTO {
+        try await sendDecoded(method: "PUT", path: "api/contacts/\(id)", body: payload)
+    }
+
+    func deleteContact(id: String) async throws {
+        try await send(method: "DELETE", path: "api/contacts/\(id)", body: EmptyBody())
+    }
+
+    func resolveContact(number: String) async throws -> LocalContactDTO? {
+        let response: ContactResolveResponse = try await getQuery(
+            "api/contacts/resolve",
+            [URLQueryItem(name: "number", value: number)]
+        )
+        return response.contact
+    }
+
+    func syncSystemContacts(_ contacts: [SystemContactPayload]) async throws -> ContactSyncResult {
+        try await postDecoded(
+            path: "api/contacts/system-sync",
+            body: ["contacts": contacts],
+            timeout: 30
+        )
+    }
+
+    func importSIMPhonebook(storage: String = "all") async throws -> SIMPhonebookImportResponse {
+        try await postDecoded(path: "api/contacts/sim/import", body: ["storage": storage], timeout: 45)
+    }
+
+    func exportSIMPhonebook(storage: String, items: [SIMPhonebookWriteItem]) async throws -> SIMPhonebookExportResponse {
+        try await postDecoded(
+            path: "api/contacts/sim/export",
+            body: SIMPhonebookExportRequest(storage: storage, items: items),
+            timeout: 60
+        )
+    }
+
+    // Calls / recordings
+    func callsHistory(limit: Int = 250) async throws -> [CallRecord] {
+        let response: CallsHistoryResponse = try await getQuery(
+            "api/calls/history",
+            [URLQueryItem(name: "limit", value: String(limit))]
+        )
+        return response.calls
+    }
+
+    func clearCallHistory() async throws -> DeleteCountResponse {
+        try await sendDecoded(method: "DELETE", path: "api/calls", body: EmptyBody())
+    }
+
+    func recordings() async throws -> [RecordingRecord] {
+        let response: RecordingsResponse = try await getQuery("api/recordings")
+        return response.recordings
+    }
+
+    func registerRecording(
+        fileName: String,
+        callID: String?,
+        simID: Int64?,
+        startedAt: Date,
+        durationMS: Int64?,
+        sizeBytes: Int64?
+    ) async throws {
+        let payload = RecordingRegisterPayload(
+            fileName: fileName, callID: callID, simID: simID,
+            startedAt: startedAt, durationMS: durationMS, sizeBytes: sizeBytes
+        )
+        let _: RecordingRecord = try await postDecoded(path: "api/recordings/register", body: payload)
     }
 }

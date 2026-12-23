@@ -57,10 +57,37 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    @Published var connectedPromptEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(connectedPromptEnabled, forKey: CallTonePreferences.connectedPromptKey)
+        }
+    }
+
+    @Published var waitingToneEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(waitingToneEnabled, forKey: CallTonePreferences.waitingToneKey)
+        }
+    }
+
+    @Published var callEndedPromptEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(callEndedPromptEnabled, forKey: CallTonePreferences.callEndedPromptKey)
+        }
+    }
+
     init() {
         let defaults = UserDefaults.standard
         appearance = AppAppearance(rawValue: defaults.string(forKey: L10n.appearanceKey) ?? "") ?? .system
         language = AppLanguage(rawValue: defaults.string(forKey: L10n.languageKey) ?? "") ?? .system
+        connectedPromptEnabled = defaults.object(forKey: CallTonePreferences.connectedPromptKey) == nil
+            ? true
+            : defaults.bool(forKey: CallTonePreferences.connectedPromptKey)
+        waitingToneEnabled = defaults.object(forKey: CallTonePreferences.waitingToneKey) == nil
+            ? true
+            : defaults.bool(forKey: CallTonePreferences.waitingToneKey)
+        callEndedPromptEnabled = defaults.object(forKey: CallTonePreferences.callEndedPromptKey) == nil
+            ? true
+            : defaults.bool(forKey: CallTonePreferences.callEndedPromptKey)
     }
 }
 
@@ -179,6 +206,13 @@ enum L10n {
         "%@ 位联系人": "%@ contacts",
         "呼叫 %@": "Call %@",
         "未知号码": "Unknown",
+        // 通话提示
+        "通话提示": "Call Tones",
+        "接通提示音": "Connected Prompt",
+        "等待音": "Ringback Tone",
+        "结束提示音": "Call Ended Prompt",
+        "接通提示音：通话接通时播放；等待音：呼出等待对方接听时播放": "Connected prompt plays when a call connects; ringback plays while an outgoing call is ringing.",
+        "结束提示音：已接通的通话结束时播放": "Call ended prompt plays when a connected call ends.",
         // 铃声
         "来电铃声": "Ringtone",
         "添加铃声": "Add Ringtone",

@@ -1,419 +1,228 @@
 # DJOneHub
 
-> 让大疆第一代 4G 模块成为 Mac 上长期可用的实体 SIM 终端。
+> 把大疆第一代 4G 模块变成 Mac 上长期可用的实体 SIM 终端。
 
-DJOneHub 是一个非官方开源项目。它通过模块已有 USB 接口提供短信、4G、GPS、eSIM、来电及通话控制，不修改模块固件。
+DJOneHub 是一个非官方开源项目。它通过模块已有的 USB 接口提供电话、短信、4G 网络、GPS、eSIM 与模块管理能力，不刷写或修改模块固件。日常功能运行在独立的 macOS SwiftUI App 中，由本机 Go 后台负责 USB/AT、网络与持久化存储，所有数据只保存在当前 Mac 上。
 
-## 文档导航
+> **发布状态**
+>
+> - 最近公开发布的安装包为 **v1.2.10**（iPhone / iPad 网络唤醒）。
+> - 当前源码在 v1.2.10 之后新增了：**本地 SQLite 持久化、SIM 区分与多卡会话、SIM/模块电话本导入导出、本地通讯录、通话提示音（等待音/接通提示/结束提示）**。这些功能需从当前源码构建安装包后使用，尚未包含在公开 Release 中。
 
-- [当前版本与更新](#v1210iphone--ipad-网络唤醒)
-- [版本演进](#版本演进)
-- [下载与安装](#下载与平台状态)
-- [完整使用说明](#完整使用说明)
-- [常用命令](#常用命令)
-- [日志卸载与故障排查](#日志与本地数据)
-- [从源码构建](#从源码构建)
+## 功能概览
 
-主页同时保留当前版本说明和早期使用文档。标有“历史”的内容用于说明版本演进；当前安装与操作请以 v1.2.10 章节为准。
-
-## v1.2.10：iPhone / iPad 网络唤醒
-
-[下载 v1.2.10](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v1.2.10)
-
-- 切换到 iPhone/iPad 模式时，由 Mac 一次性安装公开的模块侧网络唤醒服务；手机无需安装 DJOneHub App。
-- 手机锁屏、普通 App 被系统挂起后，模块仍维持 USB ECM 与蜂窝数据链路，减少长时间空闲后断网。
-- 拔出移动设备或恢复 Mac 完整模式后自动停止活跃保留并释放 wake lock。
-- 首次启用需要模块当前以带 ADB 的 Mac 模式连接；安装完成后可脱离 Mac 使用。
-
-## v1.2.9：v1.2.5 — v1.2.9 更新汇总
-
-[下载 v1.2.9](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v1.2.9)
-
-### 通话与首次启用
-
-- 独立 macOS App 集中管理拨号、接听、拒接、挂断、DTMF、通话记录、录音入口、短信、通讯录与设置；来电、短信提醒不需要网页常驻。
-- 新模块、原始 DJI 配置、旧 UAC 与其他工具留下的完整 USB 配置均可识别。启用前先备份，验证失败自动回滚。
-- 旧 UAC `…1,1,1,1,1,0,1` 已具备 USB Audio，不再强写 ADB 位，只补 IMS / VoLTE，避免模块返回 `OK` 但配置保持原样时误报失败。
-- USB 模式切换、模块重启和重新枚举期间的临时 `USBCFG ERROR` 会自动重试；重新连接后会读取实际配置，不会沿用旧“已就绪”状态。
-
-### 语音运行时
-
-- 首次在「设置 → 语音运行时」确认后，App 从固定上游获取指定版本并校验 SHA-256，缓存到本机；后续模块重启或重插可复用缓存。
-- 下载包含 Raw → GitHub Contents API → Raw 重试链路，并使用独立等待窗口，避免上游短暂失败或通用接口超时造成初始化中断。
-- 模块侧语音运行时不包含在源码、DMG、ZIP 或 Release 中。
-
-### iPhone / iPad 模式与发布包
-
-- 「设置 → 连接模式」可切换 iPhone / iPad 模式：仅关闭 USB Audio，保留 USB 4G、AT 与短信，避免移动设备占用系统音频输出；接回运行 DJOneHub 的 Mac 后会恢复完整音频接口。
-- 修复安装包误带入旧通知 App、设置页遗留固定版本号及连接模式入口缺失的问题。
-- v1.2.9 同步提供 macOS Universal（Apple Silicon + Intel）和 Windows x64（含 `DJOneHub.exe`）安装包；Windows 仍未完成真实模块验证。
-
-| 功能 | 说明 |
+| 模块 | 当前能力 |
 | --- | --- |
-| 电话 | 拨号、接听、拒接、挂断、DTMF、通话记录和录音入口。 |
-| 短信 | 收发短信、验证码预览；读取后可自动清理模块存储。 |
-| 通讯录 | 可同步本机通讯录，用姓名或号码拨号、发短信。 |
-| 网络与 GPS | USB 4G、Wi-Fi 优先、4G 兜底、GPS/GNSS 状态与菜单栏提示。 |
-| iPhone / iPad 模式 | 关闭 USB Audio、保留上网和短信；下次接回 Mac 自动恢复完整模式。 |
-| 模块工具 | eUICC Profile、AT 调试、网络诊断和初始化状态。 |
+| 电话 | 拨号、接听、拒接、挂断、DTMF、静音、通话计时、来电系统提醒 |
+| 通话记录 | 持久化到本机 SQLite，模块重插、后台重启、App 重开都不丢失；支持清空本地记录 |
+| 通话提示音 | 等待音（呼出等待对方接听）、接通提示音、结束提示音，三项可分别开关 |
+| 通话音频与录音 | 基于 MaVo 兼容的 UAC 音频路由；通话录音保存在本机；录音开始/结束登记元数据 |
+| 短信 | 收取、发送、验证码预览、长短信重组、按「SIM + 对端号码」分会话、分页查看、发送状态显示 |
+| 通讯录 | DJOneHub 独立本地通讯录；macOS 系统通讯录作为导入源；新建/编辑/删除；SIM 卡（SM）和模块（ME）电话本导入导出 |
+| SIM 管理 | 以 ICCID 区分不同 SIM / eSIM Profile；显示当前活动 SIM；支持 SIM 别名；未知 SIM 不丢消息 |
+| 4G 网络 | USB 4G、Wi-Fi 优先/4G 兜底、蜂窝策略开关、DHCP 自动修复、USB 网络诊断 |
+| 连接模式 | Mac 完整模式与 iPhone / iPad 模式切换；移动模式下保持模块网络唤醒，不依赖手机 App |
+| eSIM / 卡片 | 读取 EID、固件、空间与 Profile；下载、启用、改名、删除 Profile；卡片资料备注 |
+| GPS / GNSS | 默认关闭，按需开启；本机读取并展示定位与菜单栏状态 |
+| 模块工具 | 首次启用通话支持（先备份、可回滚）、语音运行时确认下载、AT 调试、网络诊断 |
+| 通知与菜单栏 | 原生来电悬浮窗、短信通知、来电铃声、4G/GPS 菜单栏状态 |
 
-## 版本演进
+## 本地持久化与多 SIM
 
-DJOneHub 从本机网页工具逐步演进为独立 macOS App。早期能力没有从仓库历史中删除，相关标签、安装包和完整说明仍可访问。
+### 存储位置
 
-| 版本 | 主要变化 | 历史入口 |
-| --- | --- | --- |
-| 初始预览 | 模块状态、短信、eSIM、USB 4G、AT 调试和本机网页管理。 | [最初提交](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/commit/1b8a33ff2ae115b4bb14919e695274cbed6e1f3f) |
-| v0.1.1-preview | 增加一键 DMG 安装包，保留菜单栏实时网速。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v0.1.1-preview) |
-| v0.1.2-preview | 移除菜单栏网速显示，保留 GPS 与 4G 状态。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v0.1.2-preview) |
-| v0.1.3-preview | 提供 Apple Silicon 与 Intel 通用安装包。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v0.1.3-preview) |
-| v0.1.4-preview | 增加 Windows x86-64 实验版。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v0.1.4-preview) |
-| v0.1.5-preview | 模块重连后自动续租 USB 4G DHCP。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v0.1.5-preview) |
-| v0.1.6-preview | 增加信号自检、自动找回和 USB 打开超时保护。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v0.1.6-preview) |
-| v0.1.7-preview | 在新 Mac 上自动创建、启用模块网卡并续租 DHCP。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v0.1.7-preview) |
-| v1.2.4 | 重构为独立 App，整合拨号、通话、短信、通讯录、设置和系统提醒。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v1.2.4) · [发布说明](docs/RELEASE_NOTES_v1.2.4.md) |
-| v1.2.5 — v1.2.8 | 增加语音运行时确认下载、移动设备模式，并持续修复首次启用与下载恢复。 | [Releases](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases) |
-| v1.2.9 | 修复 USB 配置识别、安装包混入旧通知 App 和连接模式入口问题。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v1.2.9) |
-| v1.2.10 | 增加不依赖手机 App 的模块侧 USB/蜂窝网络唤醒。 | [Release](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v1.2.10) |
+- 数据库：`~/Library/Application Support/DJOneHub/djonehub.db`（SQLite，WAL 模式，目录权限 `0700`，数据库文件 `0600`）
+- 由 Go 后台作为唯一写入者；macOS App 通过 `127.0.0.1:7575` 本机 HTTP API 读写，不同步到任何云端。
+- 保存内容：短信、发送记录与状态、通话记录、录音元数据、本地通讯录、SIM 身份记录、SIM 会话、SIM/模块电话本快照、设置。
 
-v0.1.7-preview 时期的 487 行完整主页已原样保存在 [`docs/history/README-v0.1.7-preview.md`](docs/history/README-v0.1.7-preview.md)，可用于核对早期安装方式、界面和设计边界。
+### SIM 如何区分
 
-## 接入原理与架构演进
+- **ICCID 是逻辑 SIM 的主键**（去除空白、统一大写，保留前导零）。eSIM 切换 Profile 后 ICCID 改变，会自动识别为另一张逻辑 SIM。
+- IMSI 仅作辅助校验，EID 记录 eUICC 芯片归属；本机号码（`AT+CNUM`）只用于显示，按 ICCID 缓存，不作为标识。
+- 状态机跟踪当前活动 SIM：启动时读取 `AT+QCCID` / `AT+CIMI`；换卡或切换 eSIM Profile 前会先读取并保存旧 SIM 的模块短信；切换期间产生的事件先挂到观察会话，待 SIM 确认后再回填归属。
+- 模块 ME 内存里遗留的旧短信不会被错误归到新 SIM；无法确认归属的记录显示为「未知 SIM」，不会被丢弃。
+- 短信会话默认按 **「SIM + 对端号码」** 分开；回复旧 SIM 会话且当前活动线路不同会有提示。
 
-大疆第一代 4G 模块会通过不同 USB 组合向主机暴露管理串口、USB 网卡和音频接口。DJOneHub 围绕模块已有接口工作，不刷写或替换模块固件。
+### 短信写入规则
 
-早期 v0.1.x 主要通过本机网页管理模块：短信模式负责状态、短信、eSIM 和 AT，上网模式负责 USB 4G。切换模式时模块重新枚举，网页会短暂离线。
+- 接收短信按指纹去重；读取本地删除后保留墓碑，防止模块残留短信被重新导入。
+- 长短信分段先持久化再重组，跨后台重启不会丢失。
+- 自动清理模块存储只在消息成功写入本地数据库之后执行；存在尚未拼完的长短信时会延后清理。
+- 发送短信使用幂等键：后台先记录 `pending`，再执行 AT 发送，最终记录 `submitted` / `failed`；后台重启时遗留的 `pending` 标记为 `interrupted`，不会自动重发。
+- 「清空本地短信」和「清空模块短信存储」是分开的操作，互相不影响。
 
-从 v1.2.4 起，核心能力逐步收拢到独立 macOS App：
+### 通讯录与 SIM 电话本
 
-1. Go 后台负责 USB/AT、短信、网络、GPS、eSIM 和通话状态。
-2. 原生 macOS App 负责电话、短信、通讯录、设置和系统通知。
-3. Mac 双向通话使用模块 USB Audio，并按用户确认加载经过 SHA-256 校验的模块侧语音运行时。
-4. v1.2.6 增加 iPhone / iPad USB 组合；模块接回 Mac 后恢复完整音频接口。
-5. 每次高风险 USB 配置调整前保存实际配置，验证失败时恢复，避免把短暂重枚举误判为永久故障。
+- DJOneHub 维护独立本地通讯录，macOS 系统通讯录只是导入源：授权后生成快照并差分同步，系统联系人被删除时只撤销系统来源；未授权或权限被回收时仍可显示已导入的本地联系人。
+- 本地支持新建、编辑、删除联系人和来源标记（系统 / SIM / 本地）。
+- 「导入 SIM / 模块电话本」读取当前 SIM 的 `SM` 存储和模块 `ME` 存储，并自动跳过 eSIM Profile 备注编码条目（`VH1|...`），不会把它们当联系人。
+- 「复制到 SM / ME」只在空闲索引写入姓名与号码，不覆盖已有条目（包括 eSIM 备注）；容量不足或字段不支持会明确提示。
 
-本机 HTTP 服务只监听 `127.0.0.1:7575`。SIM、短信、联系人、录音和卡片资料不应离开用户设备。
+### 通话提示音
 
-## 界面预览
+在 App 的 **设置 → 通话提示** 中可分别开关（默认开启）：
 
-> 以下均为真实界面截图；号码、联系人、头像、验证码和时间已遮蔽。
+- **等待音**：拨号后立即循环播放回铃音（450Hz 响 1 秒、静音 4 秒），接通、挂断或拨号失败时停止。
+- **接通提示音**：通话进入已接通状态时播放一次上行双音。
+- **结束提示音**：已接通的通话结束时播放一次下行双音；未接、拒接、取消拨号不播放。
 
-### 电话
+提示音由 App 在本机实时合成 WAV，不依赖额外音频资源。
 
-<p align="center">
-  <img src="docs/images/v1.2.4/dial-pad-empty.png" alt="拨号界面" width="31%" />
-  <img src="docs/images/v1.2.4/call-dialing.png" alt="正在拨号" width="31%" />
-  <img src="docs/images/v1.2.4/call-active.png" alt="通话中" width="31%" />
-</p>
-
-拨号、接听、拒接、挂断、DTMF、通话记录与录音入口统一在电话页。
-
-<p align="center">
-  <img src="docs/images/v1.2.4/call-history.png" alt="通话记录" width="48%" />
-  <img src="docs/images/v1.2.4/incoming-call-notification.png" alt="来电通知" width="38%" />
-</p>
-
-### 短信与通讯录
-
-<p align="center">
-  <img src="docs/images/v1.2.4/sms-compose.png" alt="短信编辑" width="45%" />
-  <img src="docs/images/v1.2.4/contacts.png" alt="通讯录" width="45%" />
-</p>
-
-短信支持收发、验证码预览和自动清理；通讯录可同步本机联系人并用于检索。
-
-<p align="center">
-  <img src="docs/images/v1.2.4/sms-notification.png" alt="短信通知" width="44%" />
-</p>
-
-### 设置与版本
-
-<p align="center">
-  <img src="docs/images/v1.2.4/about.png" alt="关于页" width="42%" />
-</p>
-
-## 下载与平台状态
-
-| 平台 | 包 | 当前状态 |
-| --- | --- | --- |
-| macOS 13+ | `DJOneHub-macOS-universal-v1.2.10.dmg` | Apple Silicon 构建验证；模块网络唤醒仍需 iPhone/iPad 实机长时间锁屏验收。 |
-| Windows x86-64 | `DJOneHub-Windows-amd64-v1.2.9.zip` | 内含 `DJOneHub.exe`；尚未在真实 Windows + 模块上验证。 |
-
-Windows 目前不承诺模块功能可用；它不提供 macOS 专用的 USB AT/eSIM、USB 4G 自动策略、原生通知、MapKit 或双向通话音频。
-
-## macOS 安装
-
-1. 打开 DMG，运行“安装 DJOneHub.command”。
-2. 日常直接打开 DJOneHub App；也可在安装目录运行 `djonehub start`。
-
-本地服务只监听 `127.0.0.1:7575`。首次通话时，App 会请求麦克风权限。
-
-### 接入准备
-
-#### 硬件
-
-- 大疆第一代 4G 模块（USB 设备标识通常为 `2ca3:4006`）
-- 可正常使用的实体 SIM，或与当前实现兼容的实体 eUICC/eSIM 卡片
-- 支持数据传输的 USB-C 线缆
-- Apple Silicon 或 Intel Mac
-
-如果连接后 macOS 完全没有发现 USB 设备，应先排除仅支持充电的线缆、供电不足和转接器兼容问题。
-
-#### 系统
-
-- macOS 13 Ventura 或更新版本
-- Apple Silicon 已实机验证
-- Intel 包含在 Universal 构建中，但仍应结合真实设备验证模块连接与通话
-
-发行包已包含运行所需的 libusb。普通用户不需要安装 Homebrew、Go、Node.js 或其他开发环境。
-
-#### 模块指示灯
-
-| 状态 | 常见含义 |
-| --- | --- |
-| 红色常亮 | 未插入 SIM 卡 |
-| 红色闪烁 | SIM 卡未被正常识别 |
-| 绿色常亮 | SIM 已识别，蜂窝信号通常较好 |
-| 绿色闪烁 | SIM 已识别，信号较弱或仍在注册 |
-
-不同固件的灯光行为可能不同，最终以 App 中的 SIM、信号和网络注册状态为准。
-
-### 首次启动
-
-1. 将 SIM 或 eUICC 卡片插入模块。
-2. 使用支持数据传输的 USB 线连接模块与 Mac。
-3. 等待 macOS 完成 USB 枚举。
-4. 打开 DJOneHub App。
-5. 按设置页提示完成首次模块检查；启用语音运行时时应阅读来源和校验信息后再确认。
-
-后台服务默认只监听：
+## 架构
 
 ```text
-http://127.0.0.1:7575
+模块 / SIM
+   │ USB / AT
+   ▼
+Go 后台（cmd/djonehub-macos）
+   ├─ USB / AT、通话控制、语音路由管理
+   ├─ 短信轮询与发送、SIM 识别状态机
+   ├─ 本机 HTTP API（127.0.0.1:7575）
+   └─ 唯一写入者 → internal/localstore → djonehub.db（SQLite）
+                              ▲
+                              │ loopback HTTP API
+                    macOS App（DJOneHubNotifier，SwiftUI）
+                              ├─ 电话 / 最近通话 / 录音 / 提示音
+                              ├─ 短信会话 / 本地通讯录 / SIM 与电话本
+                              ├─ eSIM、网络、GPS、AT 调试与设置
+                              └─ 读取 macOS Contacts 作为导入源
 ```
 
-如需打开兼容管理网页，可执行：
+- `cmd/djonehub-macos`：Go 后台、USB AT、短信/通话/网络/GPS/eSIM 与 HTTP API。
+- `internal/localstore`：SQLite 持久化层（纯 Go 驱动 `modernc.org/sqlite`，无 CGO，支持本机 Universal 构建）。
+- `macos/DJOneHubNotifier`：独立 SwiftUI App，所有界面与通知运行在主应用中。
+- 本机 HTTP 服务只监听 `127.0.0.1:7575`，Web 控制台保留为兼容与诊断入口。
+- 详细设计见 [docs/architecture.md](docs/architecture.md)、[docs/decision.md](docs/decision.md) 与 [docs/local-data-persistence-design.md](docs/local-data-persistence-design.md)。
+
+## 安装
+
+### 从已发布安装包
+
+最近已发布的正式包：[Release v1.2.10](https://github.com/rogerbush007-a11y/DJOneHub-mac-enhanced/releases/tag/v1.2.10)。
+
+- macOS 13+：`DJOneHub-macOS-universal-v1.2.10.dmg`
+  - 打开 DMG，运行「安装 DJOneHub.command」。
+  - 日常直接打开 DJOneHub App，或在终端执行 `djonehub start`。
+- Windows x86-64：`DJOneHub-Windows-amd64-v1.2.9.zip`（实验版，尚未在真实 Windows + 模块上验证；不包含 macOS 专属的 USB Audio、通话提示音、原生通讯录导入等能力）。
+
+### 从当前源码构建与安装
+
+需要 macOS 13+、Go 1.26+、Xcode/Command Line Tools；Universal 构建需要完整 Xcode 生成 Intel 切片。
 
 ```sh
-djonehub open
+# 运行全部 Go 测试
+go test ./...
+
+# 构建通知 App 并自检
+(cd macos/DJOneHubNotifier && ./build-app.sh)
+
+# 构建本机 arm64 安装包（含后端、通知 App 与安装脚本）
+./scripts/build-dmg.sh v1.2.10
+
+# 安装到当前用户目录（会重启 LaunchAgent，不删除 djonehub.db）
+(cd dist/dmg-stage && ./安装\ DJOneHub.command)
 ```
 
-### macOS 阻止打开时
+- 构建 Universal DMG：`./scripts/build-dmg-universal.sh v1.2.10`。
+- 仅构建 Go 后端到 `dist/`：`./scripts/build-macos.sh`。
+- 本地服务只监听 `127.0.0.1:7575`。首次通话时 App 会请求麦克风权限；首次同步系统通讯录时会请求通讯录权限。
 
-若 macOS 提示无法验证开发者，请打开“系统设置 → 隐私与安全性”，在对应安全提示处选择“仍要打开”。
+### 卸载
 
-只有在安装包来自本项目 Release 且已核对 SHA-256 时，才可考虑移除隔离属性。不要对来源不明的 App、脚本或模块运行时执行该操作。
+优先使用安装包内的「卸载 DJOneHub.command」。它会停止 LaunchAgent 并删除 `~/Library/Application Support/DJOneHub`（**包括本地数据库、录音和铃声**）与 `~/Library/Logs/DJOneHub`（日志）。
 
-### 历史 ZIP 安装方式
+如需保留数据，请先备份 `djonehub.db` 与 `recordings/` 目录。单纯重新安装/升级只会替换 `runtime` 与 `notifier`，不会删除 `djonehub.db`。
 
-v0.1.x 预览版曾提供 ZIP/命令行安装方式：完整解压后执行 `./install`，默认安装到 `/usr/local/libexec/djonehub` 并创建 `/usr/local/bin/djonehub`。该说明仅用于维护旧部署；新安装优先使用当前 DMG 内的“安装 DJOneHub.command”。
+## 使用说明
 
-旧发行目录也支持免安装运行：保留完整目录并执行 `./djonehub start`。不要只复制单个可执行文件，因为运行时还依赖包内的 `bin`、`lib` 和资源目录。
+### 首次使用
 
-## 完整使用说明
-
-### 电话与通话
-
-- 电话页提供拨号、接听、拒接、挂断、DTMF、静音、通话记录和录音入口。
-- 来电与通话状态由 App 和本机后台共同维护，不要求网页常驻。
-- 双向通话依赖模块侧语音运行时、USB Audio、运营商 IMS/VoLTE 和当前 SIM 状态；控制命令成功不等于音频链路一定就绪。
-- 首次通话前请授予麦克风权限。出现单向无声时，应先检查设置页的通话支持、语音运行时和模块实际 USB 配置。
+1. 插入模块并完成「设置 → 通话支持」向导：先备份原始 USB 配置，再补齐音频接口并回读验证；失败可回滚。
+2. 首次使用双向通话前，在「设置 → 语音运行时」确认下载固定的上游运行时并校验 SHA-256；之后复用本机缓存。
+3. 授予通讯录权限后，App 会把 macOS 系统通讯录导入本地；之后可在「通讯录」页刷新同步或手动管理。
+4. 在「设置 → 连接模式」切换 Mac / iPhone / iPad 模式；切换到移动设备时无需手机安装 App。
 
 ### 短信
 
 - 支持接收、发送、自动轮询、验证码预览和模块旧短信清理。
-- 发送国际短信时应填写完整国际号码，例如 `+86138XXXXXXXX`。
-- 短信能否收发取决于套餐、漫游、网络注册、短信中心和模块固件兼容性。
+- 消息列表按 SIM 和对端号码分组；顶部可筛选 SIM、查看未读数和加载更早历史。
+- 发送国际短信时请填写完整国际号码（例如 `+86138XXXXXXXX`）。
+- 清理菜单分为「清空本地短信」与「清空模块短信存储」；两个操作互不影响。
 - 发布截图或日志前必须隐藏手机号、短信正文和验证码。
 
-### 通讯录
+### 通讯录与电话本
 
-App 可读取本机通讯录，用姓名或号码拨号、回拨和发送短信。通讯录数据保存在本机，不应随日志、Issue 或测试包上传。
+- 在「通讯录」页刷新系统通讯录；未授权时仍显示本地已导入联系人。
+- 手动新建/编辑联系人只写入 DJOneHub 本地库，不会修改 macOS 系统通讯录。
+- 「导入 SIM / 模块电话本」会跳过 eSIM 备注条目；「复制到 SM / ME」只写空闲索引。
+- 同一联系人可能显示「系统」「SIM」「本地」来源徽标。
 
-### eSIM 与卡片管理
+### 设置与通话提示
 
-这里管理的是插入模块实体 SIM 卡槽的兼容 eUICC/eSIM 卡片，不是 Mac 内置 eSIM。主要能力包括：
+- 「设置 → 通话提示」控制等待音、接通提示音、结束提示音。
+- 「设置 → SIM」列出已记录的 SIM 与当前活动 SIM，可给 SIM 设置别名。
+- 「设置 → 通用」包含外观、语言、来电铃声；自定义铃声支持 `aiff` / `wav` / `mp3` / `m4a`，放入铃声文件夹后自动出现。
+- 录音文件保存在 `~/Library/Application Support/DJOneHub/recordings`，通话记录中可展开查看。
 
-- 读取 EID、固件、空间和已安装 Profile
-- 下载、启用、改名和删除 Profile
-- 检测卡片通讯录兼容性
-- 将号码资料按 ICCID 关联保存
+### 网络、GPS、eSIM 与 AT
 
-> [!WARNING]
-> 下载、启用、改名和删除 Profile 都会写入实体卡片。操作过程中不要拔出模块或切换 USB 模式；删除通常不可撤销。
-
-不同 eUICC 产品即使遵循同一规范，也可能在证书链、SM-DP+、扩展 APDU 和运营商策略上存在差异。
-
-### USB 4G 与网络策略
-
-- DJOneHub 可识别模块 USB 网卡，并维持 Wi-Fi 优先、4G 兜底的本机网络策略。
-- 模块网卡通常获得 `192.168.225.x` 地址；实际接口名称和网络服务名称可能因系统与连接历史不同。
-- 页面流量只用于观察当前会话，不等同于运营商账单。
-- 代理软件可能按网络服务分别生效。切换到模块网卡后代理失效时，应检查系统代理、TUN/增强模式和 VPN 路由。
-- 手动关闭 4G 时，短信、AT 和来电控制是否保留取决于当前 USB 组合与模块 Agent 状态。
-
-### iPhone / iPad 模式
-
-该模式用于把模块交给移动设备使用：关闭 USB Audio，保留 USB 网络、AT 与短信相关接口。模式切换会导致 USB 重新枚举，应等待完成后再拔插。
-
-模块接回运行 DJOneHub 的 Mac 后，应用会尝试恢复完整 Mac 配置。恢复过程中短暂离线属于正常现象；若持续失败，应查看设置页显示的实际 USB 配置和后台日志，不要连续反复切换。
-
-### GPS / GNSS
-
-GPS 默认关闭。启用后定位结果只在本机读取和展示，停止后应同步清理菜单栏状态。室内、弱信号和首次冷启动可能需要更长时间。
-
-### AT 调试
-
-AT 调试可发送基础只读命令，例如：
-
-```text
-AT
-AT+CSQ
-AT+COPS?
-AT+CPIN?
-AT+CNUM
-```
-
-AT 指令可能改变网络注册、PDP、USB 模式、短信存储和 SIM 状态。不了解作用的写入命令不要执行，也不要照搬来源不明的刷机指令。
+- 网络默认 Wi-Fi 优先、4G 兜底；可在网络策略中关闭 4G 上网。切换 USB 模式会触发模块重新枚举，短暂离线属于正常现象。
+- GPS 默认关闭，开启后只在本机读取和展示。
+- eSIM 管理针对插入模块的兼容 eUICC/eSIM 卡片，不是 Mac 内置 eSIM。下载、启用、改名、删除 Profile 都会写入实体卡片，操作中不要拔模块或切换 USB 模式；删除通常不可撤销。
+- AT 指令可能改变网络注册、PDP、短信存储和 SIM 状态；不了解作用的写入命令不要执行。
 
 ## 常用命令
 
 ```text
-djonehub start          启动并自动打开管理网页
-djonehub start --demo   启动无硬件演示模式
-djonehub stop           停止正在运行的程序
-djonehub status         查看运行状态
-djonehub logs           查看实时日志（Control+C 退出）
-djonehub open           打开管理网页
+djonehub start            启动后台并打开管理页面
+djonehub start --demo     启动无硬件演示模式
+djonehub stop             停止后台
+djonehub status           查看运行状态
+djonehub logs             查看实时日志（Control+C 退出）
+djonehub open             打开管理页面
 ```
 
-DMG 安装版通常由 LaunchAgent 自动维护后台，日常优先使用 App。上述命令主要用于兼容安装、诊断和开发。
+## 数据目录、隐私与备份
 
-建议停止 DJOneHub 后再拔出模块。如果直接拔出，后台会等待设备重新连接。
+| 路径 | 内容 |
+| --- | --- |
+| `~/Library/Application Support/DJOneHub/djonehub.db`（及 `-wal` / `-shm`） | SQLite 本地数据库 |
+| `~/Library/Application Support/DJOneHub/recordings/` | 通话录音 WAV |
+| `~/Library/Application Support/DJOneHub/ringtones/` | 自定义来电铃声 |
+| `~/Library/Application Support/DJOneHub/tones/` | 自动生成的提示音 WAV |
+| `~/Library/Application Support/DJOneHub/module-backups/` | 首次启用/USB 配置调整前的模块备份 |
+| `~/Library/Application Support/DJOneHub/voice-runtime/` | 经 SHA-256 校验的语音运行时缓存（不随仓库分发） |
+| `~/Library/Logs/DJOneHub/` | `launchd.log`、`notifier.log`、`djonehub.log` 等日志 |
 
-## 日志与本地数据
+- SIM、短信、联系人、录音、卡片资料与 ICCID/IMSI/EID 标识只保存在本机，不上传云端。界面和日志中的敏感编号请脱敏后再分享。
+- 备份数据库时请先停止后台，再完整复制 `djonehub.db` 连同 `-wal`、`-shm`；或在后台停止后使用 `sqlite3 djonehub.db ".backup backup.db"` 生成一致性快照。录音与自定义铃声单独备份。
+- 日志可能包含号码、短信摘要、ICCID、EID、网络地址或模块状态，提交 Issue 前必须脱敏。
 
-日志目录：
+## 故障排查
+
+- **没有声音 / 提示音**：确认「设置 → 通话提示」三项开关；查看日志中的 `DJOneHub tone` 与 `DJOneHub audio` 行，确认当前运行的是最新安装版本。
+- **重新插拔模块后**：新后台会自动重连 USB AT 并继续处理短信/通话；若长时间未恢复，检查日志和 USB 枚举。
+- **通话音频**：首次通话前授予麦克风权限；出现单向无声时检查设置页的模块语音路由与 USB 配置。
+- **修改 USB 模式/首次初始化**：会先保存原始配置，验证失败自动恢复；过程中短暂离线可能持续十几秒。
+
+## 目录结构
 
 ```text
-~/Library/Logs/DJOneHub
+cmd/djonehub-macos/       Go 后台、HTTP API、USB AT、通话/短信/网络/eSIM
+internal/localstore/      SQLite 持久化层（SIM、短信、通话、录音、通讯录、电话本）
+internal/backend/         AT / MBIM / QMI 统一能力接口
+internal/modem/           模块发现、AT 指令与状态解析
+internal/esim/            eUICC / Profile 管理
+internal/config/          配置与设备记录
+macos/DJOneHubNotifier/   独立 macOS SwiftUI App 与音频桥接
+scripts/                  构建、打包与 DMG 脚本
+packaging/                安装包内 README、启动器与安装脚本
+docs/                     架构、决策、持久化设计与历史文档
 ```
 
-运行状态、缓存和本地数据目录：
+## 开源范围与许可
 
-```text
-~/Library/Application Support/DJOneHub
-```
-
-常见日志包括 `launchd.log`、`notifier.log` 和兼容命令行部署生成的 `djonehub.log`。日志可能包含号码、短信摘要、ICCID、EID、网络地址或模块状态，分享前必须脱敏。
-
-## 卸载
-
-当前 DMG 提供“卸载 DJOneHub.command”，应优先使用该脚本，以同时停止 LaunchAgent 并清理应用运行目录。
-
-旧 ZIP/命令行安装可先执行：
-
-```sh
-djonehub stop
-sudo rm -f /usr/local/bin/djonehub
-sudo rm -rf /usr/local/libexec/djonehub
-```
-
-如需一并删除本地日志和运行数据：
-
-```sh
-rm -rf "$HOME/Library/Logs/DJOneHub"
-rm -rf "$HOME/Library/Application Support/DJOneHub"
-```
-
-删除本地数据不可恢复；如需保留录音、日志或配置，应先手动备份。
-
-## 常见问题
-
-### 模块连接后没有反应
-
-先确认线缆支持数据传输，再检查系统 USB 信息、模块供电和 App 设置页。若系统能看到 `2ca3:4006` 但 AT 超时，应记录实际 USB 配置后再处理，不要仅凭“检测到 USB”判断模块已可用。
-
-### 切换模式后设备短暂消失
-
-USB 模式切换会触发重新枚举，短暂断开通常不是故障。等待系统重新识别；长时间未恢复时停止 App、重新插拔模块并查看日志。
-
-### 换卡或切换 Profile 后仍显示旧信息
-
-模块重新读取卡片和注册网络需要时间。刷新后仍未更新时，可在确认没有写卡任务后重启模块或重新插拔。
-
-### SIM 在手机中可用，但模块不能通话或收发短信
-
-手机与模块可能使用不同的运营商配置、MBN、IMS、VoLTE、漫游和短信中心。手机可用不代表模块固件一定兼容。
-
-### USB 4G 可连接但无法上网
-
-依次检查 SIM 数据能力、模块 PDP、USB 网卡地址、默认路由、DNS、VPN/TUN 和代理配置。取得 `192.168.225.x` 地址只说明本地 USB 网络建立，不代表蜂窝出口一定可用。
-
-### 代理或 VPN 开启后模块控制超时
-
-确认访问 `192.168.225.1` 的流量仍走模块 USB 网卡，而不是被 VPN 的 `utun` 路由接管。必要时暂时关闭 VPN 做对照，再检查按接口绑定和路由策略。
-
-### 能否用于其他型号的 4G 模块
-
-不能保证。USB 识别、端点、AT 接口、语音运行时和模式切换均围绕大疆第一代 4G 模块实现。
-
-## 当前限制
-
-- Windows 版本尚未完成真实 Windows + 模块全功能验证。
-- Intel Universal 包已构建，但仍需更多真实 Intel 设备验证。
-- 双向通话依赖外部模块语音运行时与具体运营商环境。
-- eSIM 兼容性取决于卡片、证书链、SM-DP+ 和运营商策略。
-- 不同模块批次、固件、SIM 和 macOS 版本的行为可能不同。
-- 流量统计仅供参考，不等同于运营商账单。
-
-## 通话与开源边界
-
-源码包含 macOS App、Go 后端、Windows 控制台、MaVo MIT 音频适配代码和构建脚本。
-
-Mac 双向通话仍需要模块侧语音运行时。该运行时**不随本仓库、Release、DMG 或 Windows ZIP 提供，也不会由 DJOneHub 镜像**。用户一次明确确认后，App 才会从固定上游来源获取指定版本，逐项校验 SHA-256 后保存到本机。上游文件、模块型号、固件、SIM 和运营商条件均可能影响双向语音可用性。
-
-请不要把未知来源的二进制提交到 Issue、PR 或衍生 Release。完整边界见 [OPEN_SOURCE_SCOPE.md](OPEN_SOURCE_SCOPE.md)。
-
-## 从源码构建
-
-```sh
-# macOS Universal
-scripts/package-macos-universal.sh v1.2.10
-scripts/build-dmg-universal.sh v1.2.10
-
-# Windows x86-64
-scripts/package-windows-amd64.sh v1.2.10
-```
-
-构建 macOS 包需要完整 Xcode、Go、`pkg-config` 与网络下载官方 libusb 源码。Windows 包在 Mac 上只能交叉编译，不能替代 Windows 真机验证。
-
-## 使用提醒
-
-- 使用蜂窝数据、短信、通话与 eSIM 前，请确认运营商协议、资费及当地法律要求。
-- GPS 默认关闭；定位信息仅在本机读取和展示。
-- 本项目不会上传 SIM、短信、联系人、录音或卡片资料。
-- 与 DJI、Quectel、运营商及 eSIM 厂商不存在隶属或授权关系。
-
-## 项目来源、许可证与致谢
-
-DJOneHub 是在研究大疆第一代 4G 模块和原 VoHive 项目的基础上继续开发的非官方工具。仓库包含基于原 VoHive 演进的代码，以及为 macOS USB 通信、设备热插拔、本机管理、短信、eSIM、网络诊断、原生通知和发行打包新增或修改的实现。
-
-本项目不代表 DJI、Quectel、任何运营商或 eSIM 卡片厂商。相关商标和产品名称归各自权利人所有。
-
-仓库继续遵循 [PolyForm Noncommercial License 1.0.0](LICENSE)，仅允许许可证定义的非商业用途。必须保留的上游声明：
-
-```text
-Required Notice: Copyright iniwex5 (https://github.com/iniwex5/vohive)
-```
-
-随发行包提供的 libusb 1.0.30 使用 GNU Lesser General Public License v2.1 or later；其他组件遵循各自许可证。完整来源、第三方声明和公开边界见：
-
-- [LICENSE](LICENSE)
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-- [OPEN_SOURCE_SCOPE.md](OPEN_SOURCE_SCOPE.md)
-- 各 `third_party` 目录中的许可证与声明
-
-感谢原 VoHive 项目及作者 iniwex5、libusb 与其他开源组件贡献者，以及参与大疆第一代 4G 模块研究、测试和资料分享的用户。
-
-如果 DJOneHub 对你有帮助，欢迎通过 Issue 分享兼容性结果、问题日志或改进建议。提交截图和日志前，请隐藏手机号、EID、ICCID、IMSI、短信验证码和其他隐私信息。
+- 本仓库采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，第三方组件与署名见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 仓库和打包产物**不包含**模块侧语音运行时（`qdc507_aprv3.ko`、`qdc507_voice.ko`、`mavo-pcm-bridge.armv7`）。macOS App 仅在用户明确确认后从固定上游来源获取、逐个校验 SHA-256 并缓存到本机，不保证上游长期可用。
+- 公开展示与分发边界见 [OPEN_SOURCE_SCOPE.md](OPEN_SOURCE_SCOPE.md)；话音媒体路径约定见 [docs/mavo-audio-parity-contract.md](docs/mavo-audio-parity-contract.md)。
+- 本项目为非官方项目，与 DJI / Quectel 无关联；使用前请自行确认当地法规与运营商条款。详细历史文档保存在 [docs/](docs/)。

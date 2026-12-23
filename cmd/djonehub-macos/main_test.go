@@ -221,3 +221,32 @@ func TestInitUSBATESIMManagerAfterDelayedUSBOpen(t *testing.T) {
 		t.Fatal("repeated USB AT recovery replaced the existing eSIM manager")
 	}
 }
+
+func TestNetworkServiceOrderPrefersWiFiOverCellular(t *testing.T) {
+	services := []macNetworkService{
+		{Name: "USB LAN", HardwarePort: "USB LAN", Device: "en5"},
+		{Name: "Baiwang 3", HardwarePort: "Baiwang", Device: "en7"},
+		{Name: "Thunderbolt Bridge", HardwarePort: "Thunderbolt Bridge", Device: "bridge0"},
+		{Name: "Wi-Fi", HardwarePort: "Wi-Fi", Device: "en0"},
+	}
+	order, changed := networkServiceOrderWithWiFiFirst(services)
+	if !changed {
+		t.Fatal("expected service order change")
+	}
+	want := []string{"USB LAN", "Wi-Fi", "Baiwang 3", "Thunderbolt Bridge"}
+	if len(order) != len(want) {
+		t.Fatalf("order = %v, want %v", order, want)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("order = %v, want %v", order, want)
+		}
+	}
+	alreadyPreferred := []macNetworkService{
+		{Name: "Wi-Fi", HardwarePort: "Wi-Fi", Device: "en0"},
+		{Name: "Baiwang 3", HardwarePort: "Baiwang", Device: "en7"},
+	}
+	if _, changed := networkServiceOrderWithWiFiFirst(alreadyPreferred); changed {
+		t.Fatal("Wi-Fi already first should not reorder")
+	}
+}
