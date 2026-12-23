@@ -31,6 +31,7 @@ import (
 	"github.com/iniwex5/vohive/internal/backend"
 	"github.com/iniwex5/vohive/internal/config"
 	"github.com/iniwex5/vohive/internal/esim"
+	"github.com/iniwex5/vohive/internal/localstore"
 	"github.com/iniwex5/vohive/internal/modem"
 	"github.com/iniwex5/vohive/pkg/smscodec"
 	"go.bug.st/serial"
@@ -46,6 +47,10 @@ type receivedSMS struct {
 	Content   string    `json:"content"`
 	Code      string    `json:"code,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
+	Segments  int       `json:"segments,omitempty"`
+
+	pendingKey *localstore.PendingSegmentsKey
+	sourceRef  string
 }
 
 type profileNote struct {
@@ -90,6 +95,13 @@ type app struct {
 	usbDevice         *usbDeviceStatus
 	usbATBackoffUntil time.Time
 	usbATBackoffErr   string
+
+	// store is the local SQLite database. It is nil in unit tests and legacy
+	// demo paths that do not initialize persistence.
+	store     *localstore.Store
+	storePath string
+	simMu     sync.Mutex
+	simTrack  simTrackerState
 
 	smsMu          sync.RWMutex
 	smsOperationMu sync.Mutex
@@ -330,6 +342,9 @@ func main() {
 				swiftAudioHost:   true,
 				webConsole:       webConsole,
 			}
+			if err := instance.initLocalStore(); err != nil {
+				log.Printf("local store unavailable: %v", err)
+			}
 			if usbDevice != nil {
 				log.Printf("DJI USB device detected without AT serial port: %s %s (%s:%s)",
 					usbDevice.Vendor, usbDevice.Product, usbDevice.VendorID, usbDevice.ProductID)
@@ -390,6 +405,9 @@ func main() {
 		audio:            newAudioRouter(),
 		swiftAudioHost:   true,
 		webConsole:       webConsole,
+	}
+	if err := instance.initLocalStore(); err != nil {
+		log.Printf("local store unavailable: %v", err)
 	}
 	manager.SetSMSCallback(instance.recordSMS)
 	if err := manager.Start(); err != nil {
@@ -510,25 +528,53 @@ func serve(instance *app, listen string) {
 
 func newDemoApp() *app {
 	now := time.Now()
-	return &app{
+	sms := []receivedSMS{
+		{
+			Sender:    "10086",
+			Content:   "【DJOneHub 演示】本月套餐剩余流量 18.6GB。",
+			Timestamp: now.Add(-18 * time.Minute),
+		},
+		{
+			Sender:    "+44 7400 123456",
+			Content:   "Your verification code is 482913. It expires in 10 minutes.",
+			Code:      "482913",
+			Timestamp: now.Add(-2 * time.Hour),
+		},
+	}
+	instance := &app{
 		demo:             true,
 		port:             "Demo · Quectel EG25-G",
 		smsPollInterval:  8 * time.Second,
 		callPollInterval: 3 * time.Second,
-		sms: []receivedSMS{
-			{
-				Sender:    "10086",
-				Content:   "【DJOneHub 演示】本月套餐剩余流量 18.6GB。",
-				Timestamp: now.Add(-18 * time.Minute),
-			},
-			{
-				Sender:    "+44 7400 123456",
-				Content:   "Your verification code is 482913. It expires in 10 minutes.",
-				Code:      "482913",
-				Timestamp: now.Add(-2 * time.Hour),
-			},
-		},
+		sms:              sms,
 	}
+	if st, err := localstore.Open(""); err == nil {
+		instance.store = st
+		ctx := context.Background()
+		sim, simErr := st.EnsureSIM(ctx, localstore.SIMIdentity{
+			ICCID: "89860123456789012345", IMSI: "460001234567890",
+			Operator: "中国移动", IsESIM: true, ProfileName: "演示 SIM",
+		})
+		if simErr == nil {
+			session, _ := st.StartSession(ctx, &sim.ID, now)
+			instance.simTrack = simTrackerState{
+				state: "stable", activeSIM: &sim, sessionID: session.ID,
+				sessionStarted: now,
+			}
+			for _, item := range sms {
+				sid := sim.ID
+				sess := session.ID
+				_, _, _, _ = st.InsertIncomingMessage(ctx, localstore.IncomingMessageInput{
+					SimID: &sid, SessionID: &sess, PeerRaw: item.Sender, Body: item.Content,
+					Code: item.Code, Source: "demo", DedupeKey: localstore.MessageDedupeKey(item.Sender, item.Content, item.Timestamp),
+					OccurredAt: item.Timestamp, Attributable: true,
+				})
+			}
+		}
+	} else if err != nil {
+		log.Printf("demo local store unavailable: %v", err)
+	}
+	return instance
 }
 
 func discoverATPort() (string, error) {
@@ -722,6 +768,9 @@ func (a *app) recordSMS(sender, content string, timestamp time.Time) {
 }
 
 func (a *app) mergeSMS(messages []receivedSMS) (newCount int, total int) {
+	if a.store != nil {
+		return a.mergeSMSWithStore(messages)
+	}
 	a.smsMu.Lock()
 	defer a.smsMu.Unlock()
 	seen := make(map[string]bool, len(a.sms)+len(messages))
@@ -794,6 +843,9 @@ func (a *app) pollSMSOnce() error {
 		a.setSMSPollStatus(err)
 		return err
 	}
+	if a.store != nil {
+		a.refreshSIMIdentity()
+	}
 	messages, err := a.readUSBATSMS()
 	if err != nil {
 		a.resetUSBATIfGone(err)
@@ -802,11 +854,25 @@ func (a *app) pollSMSOnce() error {
 	}
 	newCount, total := a.mergeSMS(messages)
 	if a.smsAutoCleanupME && len(messages) > 0 {
-		before, after, cleanupErr := a.clearUSBATSMSMemory("ME")
-		if cleanupErr != nil {
-			log.Printf("auto cleanup ME SMS failed: %v", cleanupErr)
-		} else if before != after {
-			log.Printf("auto cleanup ME SMS: %d -> %d", before, after)
+		allowCleanup := true
+		if a.store != nil {
+			// Never delete module copies while an incomplete long SMS is still
+			// waiting for its remaining segments.
+			if pending, pendingErr := a.store.HasRecentPendingSegments(context.Background(), time.Now().Add(-10*time.Minute)); pendingErr != nil {
+				allowCleanup = false
+				log.Printf("SMS cleanup deferred: pending segment check failed: %v", pendingErr)
+			} else if pending {
+				allowCleanup = false
+				log.Printf("SMS cleanup deferred: incomplete long SMS pending")
+			}
+		}
+		if allowCleanup {
+			before, after, cleanupErr := a.clearUSBATSMSMemory("ME")
+			if cleanupErr != nil {
+				log.Printf("auto cleanup ME SMS failed: %v", cleanupErr)
+			} else if before != after {
+				log.Printf("auto cleanup ME SMS: %d -> %d", before, after)
+			}
 		}
 	}
 	a.setSMSPollStatus(nil)
@@ -1086,6 +1152,26 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/sms", a.listSMS)
 	mux.HandleFunc("GET /api/sms/status", a.smsStatus)
 	mux.HandleFunc("PATCH /api/sms/settings", a.updateSMSSettings)
+	mux.HandleFunc("GET /api/sims", a.listSIMsAPI)
+	mux.HandleFunc("PATCH /api/sims/{id}", a.updateSIMAPI)
+	mux.HandleFunc("GET /api/messages/threads", a.listMessageThreadsAPI)
+	mux.HandleFunc("GET /api/messages/thread", a.messageThreadAPI)
+	mux.HandleFunc("POST /api/messages/thread/read", a.markMessageThreadReadAPI)
+	mux.HandleFunc("GET /api/messages/changes", a.messageChangesAPI)
+	mux.HandleFunc("POST /api/messages/send", a.sendMessageAPI)
+	mux.HandleFunc("DELETE /api/messages", a.deleteMessagesAPI)
+	mux.HandleFunc("GET /api/contacts", a.listContactsAPI)
+	mux.HandleFunc("POST /api/contacts", a.createContactAPI)
+	mux.HandleFunc("PUT /api/contacts/{id}", a.updateContactAPI)
+	mux.HandleFunc("DELETE /api/contacts/{id}", a.deleteContactAPI)
+	mux.HandleFunc("GET /api/contacts/resolve", a.resolveContactAPI)
+	mux.HandleFunc("POST /api/contacts/system-sync", a.syncSystemContactsAPI)
+	mux.HandleFunc("POST /api/contacts/sim/import", a.importSIMPhonebookAPI)
+	mux.HandleFunc("POST /api/contacts/sim/export", a.exportSIMPhonebookAPI)
+	mux.HandleFunc("GET /api/calls/history", a.callHistoryAPI)
+	mux.HandleFunc("DELETE /api/calls", a.clearCallsAPI)
+	mux.HandleFunc("GET /api/recordings", a.listRecordingsAPI)
+	mux.HandleFunc("POST /api/recordings/register", a.registerRecordingAPI)
 	mux.HandleFunc("GET /api/sim/identity", a.simIdentity)
 	mux.HandleFunc("POST /api/sms/send", a.sendSMS)
 	mux.HandleFunc("POST /api/sms/refresh", a.refreshSMS)
@@ -1242,7 +1328,9 @@ func (a *app) status(w http.ResponseWriter, _ *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, a.modem.GetFullStatus())
+	full := a.modem.GetFullStatus()
+	a.observeSIMFromStatus(full)
+	writeJSON(w, http.StatusOK, full)
 }
 
 func (a *app) currentUSBDevice() *usbDeviceStatus {
@@ -1295,6 +1383,7 @@ func (a *app) usbATStatus() (modem.DeviceStatus, error) {
 	if status.Operator == "" && strings.Contains(copsResp, "CHN-UNICOM") {
 		status.Operator = "中国联通"
 	}
+	a.observeSIMFromStatus(status)
 	return status, nil
 }
 
@@ -1474,15 +1563,33 @@ func (a *app) readUSBATSMSFromMemory(memory string) ([]receivedSMS, error) {
 			continue
 		}
 		if concat.IsConcat {
-			if a.smsReassembler == nil {
-				a.smsReassembler = smscodec.NewReassembler()
+			if a.store != nil {
+				complete, content, addErr := a.store.AddPendingSegment(
+					context.Background(), msg.Sender, concat.RefBits, concat.Ref,
+					concat.Total, concat.Seq, msg.Content, time.Now())
+				if addErr != nil {
+					log.Printf("USB AT long SMS segment persist failed: %v", addErr)
+					continue
+				}
+				if !complete {
+					continue
+				}
+				msg.Content = content
+				msg.Segments = concat.Total
+				msg.pendingKey = &localstore.PendingSegmentsKey{Sender: msg.Sender, RefBits: concat.RefBits, Ref: concat.Ref}
+				log.Printf("USB AT long SMS reassembled from store: sender=%s segments=%d", msg.Sender, concat.Total)
+			} else {
+				if a.smsReassembler == nil {
+					a.smsReassembler = smscodec.NewReassembler()
+				}
+				complete, content := a.smsReassembler.Add(msg.Sender, concat, msg.Content)
+				if !complete {
+					continue
+				}
+				msg.Content = content
+				msg.Segments = concat.Total
+				log.Printf("USB AT long SMS reassembled: sender=%s segments=%d", msg.Sender, concat.Total)
 			}
-			complete, content := a.smsReassembler.Add(msg.Sender, concat, msg.Content)
-			if !complete {
-				continue
-			}
-			msg.Content = content
-			log.Printf("USB AT long SMS reassembled: sender=%s segments=%d", msg.Sender, concat.Total)
 		}
 		messages = append(messages, msg)
 	}
@@ -1607,6 +1714,10 @@ func decodeUSBATPDU(header, pduHex string) (receivedSMS, smscodec.ConcatInfo, er
 }
 
 func (a *app) listSMS(w http.ResponseWriter, _ *http.Request) {
+	if items, ok := a.legacyInboundFromStore(); ok {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
 	a.smsMu.RLock()
 	items := append([]receivedSMS(nil), a.sms...)
 	a.smsMu.RUnlock()
@@ -1622,6 +1733,11 @@ func (a *app) smsStatus(w http.ResponseWriter, _ *http.Request) {
 	lastPollError := a.smsLastPollError
 	count := len(a.sms)
 	a.smsMu.RUnlock()
+	if a.store != nil {
+		if n, err := a.store.CountMessages(context.Background()); err == nil {
+			count = n
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"count":           count,
 		"polling":         !a.demo && a.modem == nil,
@@ -1645,8 +1761,10 @@ func (a *app) updateSMSSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	a.smsOperationMu.Lock()
 	a.smsAutoCleanupME = *body.AutoCleanupME
+	enabled := a.smsAutoCleanupME
 	a.smsOperationMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]bool{"auto_cleanup_me": a.smsAutoCleanupME})
+	a.persistAutoCleanupSetting(enabled)
+	writeJSON(w, http.StatusOK, map[string]bool{"auto_cleanup_me": enabled})
 }
 
 func (a *app) simIdentity(w http.ResponseWriter, r *http.Request) {
@@ -1665,7 +1783,11 @@ func (a *app) simIdentity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"phone_number": parseCNUM(response)})
+	number := parseCNUM(response)
+	if number != "" {
+		a.cacheSIMOwnNumber(number)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"phone_number": number})
 }
 
 func parseCNUM(response string) string {
@@ -1697,9 +1819,13 @@ func (a *app) refreshSMS(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		count := 0
 		a.smsMu.RLock()
-		count := len(a.sms)
+		count = len(a.sms)
 		a.smsMu.RUnlock()
+		if a.store != nil {
+			count, _ = a.store.CountMessages(context.Background())
+		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "count": count})
 		return
 	}
@@ -1732,10 +1858,8 @@ func (a *app) clearModuleSMS(w http.ResponseWriter, _ *http.Request) {
 		before += result.Before
 		after += result.After
 	}
-	// The inbox is a local cache so it can continue showing messages after
-	// automatic ME cleanup. A manual delete is explicit, therefore remove the
-	// matching cached view as well instead of making the UI appear unchanged.
-	a.clearSMSCache()
+	// Clearing module storage is intentionally separate from local history:
+	// messages already persisted remain available for browsing and export.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"cleared":  true,
 		"before":   before,
@@ -3338,6 +3462,13 @@ func (a *app) esimOverview(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	for _, group := range overview.Profiles {
+		for _, profile := range group.Profiles {
+			if profile.State == 1 {
+				a.recordESIMProfileInfo(profile.ICCID, profile.Name, group.EID)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, overview)
 }
 
@@ -3371,10 +3502,12 @@ func (a *app) esimHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	var active *esim.ProfileItem
+	activeEID := ""
 	for _, group := range overview.Profiles {
 		for index := range group.Profiles {
 			if group.Profiles[index].State == 1 {
 				active = &group.Profiles[index]
+				activeEID = group.EID
 				break
 			}
 		}
@@ -3386,6 +3519,7 @@ func (a *app) esimHealth(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "eSIM 卡片已识别，但没有已启用的 Profile"})
 		return
 	}
+	a.recordESIMProfileInfo(active.ICCID, active.Name, activeEID)
 
 	if err := a.ensureUSBAT(); err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
@@ -3440,6 +3574,11 @@ func (a *app) switchESIM(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "USB AT eSIM/卡片当前暂不允许切换 Profile")
 		return
 	}
+	// Drain anything still stored in the module for the old SIM before the
+	// eUICC switches profiles. Module ME storage is shared across SIMs, so
+	// leaving old messages behind would make them look like new-SIM traffic.
+	a.drainModuleSMSForSIMSwitch()
+	a.beginSIMSwitch(body.ICCID)
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	result, err := esimManager.SwitchProfileWithResult(ctx, body.ICCID, body.AID)
@@ -3447,6 +3586,7 @@ func (a *app) switchESIM(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	a.recordESIMProfileInfo(result.TargetICCID, "", "")
 
 	// Enabling a Profile resets the eUICC, but the DJI modem can keep the
 	// previous SIM session (and therefore its CNUM) until its own firmware is

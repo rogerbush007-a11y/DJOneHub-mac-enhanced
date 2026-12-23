@@ -35,6 +35,13 @@ enum SelfTest {
             timestamp: Date()
         )
         precondition(NotificationText.smsPreview(longMessage, limit: 8) == "第一行 第二行以…")
+        let waitingTone = CallToneGenerator.makeWaitingToneWAV()
+        let connectedTone = CallToneGenerator.makeConnectedPromptWAV()
+        let endedTone = CallToneGenerator.makeCallEndedPromptWAV()
+        precondition(waitingTone.starts(with: Data("RIFF".utf8)))
+        precondition(connectedTone.starts(with: Data("RIFF".utf8)))
+        precondition(endedTone.starts(with: Data("RIFF".utf8)))
+        precondition(waitingTone.count > 44 && connectedTone.count > 44 && endedTone.count > 44)
         print("DJOneHubNotifier self-test passed")
     }
 }
@@ -89,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         healthCheck = arguments.contains("--health-check")
         reviewSafe = arguments.contains("--review-safe")
         callCenter = CallCenter(api: api)
-        contactStore = ContactStore()
+        contactStore = ContactStore(api: api)
         panel = NotifierPanel()
         panel.contactStore = contactStore
         ringtoneStore = RingtoneStore()
@@ -215,7 +222,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 startedAt: Date().addingTimeInterval(-75),
                 updatedAt: Date(),
                 endedAt: nil,
-                missed: false
+                missed: false,
+                simID: nil,
+                interrupted: nil
             )
             callCenter.activeCall = demo
             showMainWindow()

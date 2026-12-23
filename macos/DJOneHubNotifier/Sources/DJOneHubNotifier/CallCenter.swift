@@ -24,6 +24,13 @@ final class CallCenter: ObservableObject {
     private var maVoAudioCallID: String?
     private var maVoHostRegistered = false
     private var lastHostRegisterAttempt = Date.distantPast
+    private var recordingStartedAt: Date?
+    private var recordingCall: CallRecord?
+    private let callTones = CallTonePlayer()
+    private var lastConnectedPromptCallID: String?
+    private var connectedCallID: String?
+    private var outgoingDialStartedAt: Date?
+    private var waitingTonePlaying = false
 
     /// 新来电（呼入且响铃/等待）时回调，用于弹窗/聚焦主窗口。
     var onIncoming: ((CallRecord) -> Void)?
@@ -51,6 +58,7 @@ final class CallCenter: ObservableObject {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        callTones.stopAll()
         maVoAudio.stop()
         maVoHostRegistered = false
         Task { _ = try? await api.setMaVoAudioHostEnabled(false) }
@@ -77,12 +85,27 @@ final class CallCenter: ObservableObject {
             }
             lastError = status.lastPollError
             let previousID = activeCall?.id
+            let previousCall = activeCall
             activeCall = status.active
             history = status.history ?? []
+            updateCallTones(previous: previousCall, active: status.active)
 
             if status.active == nil, previousID != nil {
-                if isRecording { maVoAudio.stopRecording { _ in } }
+                if isRecording {
+                    let call = recordingCall ?? previousCall
+                    let started = recordingStartedAt
+                    maVoAudio.stopRecording { [weak self] path in
+                        Task { @MainActor in
+                            self?.isRecording = false
+                            self?.recordingStartedAt = nil
+                            self?.recordingCall = nil
+                            self?.registerRecordingFile(path: path, call: call, startedAt: started)
+                        }
+                    }
+                }
                 isRecording = false
+                recordingStartedAt = nil
+                recordingCall = nil
                 maVoAudio.stop()
                 maVoAudioCallID = nil
                 maVoAudioStarting = false
@@ -113,10 +136,81 @@ final class CallCenter: ObservableObject {
         }
     }
 
+    /// 呼出等待/振铃阶段播放等待音，通话真正接通时播放一次接通提示。
+    private func updateCallTones(previous: CallRecord?, active: CallRecord?) {
+        let now = Date()
+        var desiredWaiting = false
+        if let active {
+            outgoingDialStartedAt = nil
+            desiredWaiting = active.direction == "outgoing"
+                && (active.state == "dialing" || active.state == "alerting")
+        } else if let started = outgoingDialStartedAt {
+            if now.timeIntervalSince(started) < 25 {
+                desiredWaiting = true
+            } else {
+                outgoingDialStartedAt = nil
+            }
+        }
+        let shouldPlayWaiting = desiredWaiting && CallTonePreferences.waitingToneEnabled
+        if shouldPlayWaiting && !waitingTonePlaying {
+            callTones.startWaitingTone()
+            waitingTonePlaying = true
+            djAudioLog("waiting tone started")
+        } else if !shouldPlayWaiting && waitingTonePlaying {
+            callTones.stopWaitingTone()
+            waitingTonePlaying = false
+            djAudioLog("waiting tone stopped")
+        }
+
+        guard let active else {
+            if let previous, previous.id == connectedCallID {
+                if CallTonePreferences.callEndedPromptEnabled {
+                    callTones.playCallEndedPrompt()
+                    djAudioLog("call ended prompt played for call \(previous.id)")
+                }
+                connectedCallID = nil
+            }
+            lastConnectedPromptCallID = nil
+            return
+        }
+        if let previous, previous.id != active.id, previous.id == connectedCallID {
+            if CallTonePreferences.callEndedPromptEnabled {
+                callTones.playCallEndedPrompt()
+                djAudioLog("call ended prompt played for call \(previous.id)")
+            }
+            connectedCallID = nil
+        }
+        if active.state == "active" {
+            connectedCallID = active.id
+            let sameCall = previous?.id == active.id
+            let wasAlreadyActive = sameCall && previous?.state == "active"
+            let recentlyStarted = sameCall || Date().timeIntervalSince(active.startedAt) < 20
+            if !wasAlreadyActive, recentlyStarted, lastConnectedPromptCallID != active.id {
+                if CallTonePreferences.connectedPromptEnabled {
+                    callTones.playConnectedPrompt()
+                    djAudioLog("connected prompt played for call \(active.id)")
+                }
+                lastConnectedPromptCallID = active.id
+            }
+        }
+    }
+
+    func reloadHistory() async {
+        if let status = try? await api.callStatus() {
+            history = status.history ?? []
+        }
+    }
+
     func dial() {
         let number = numberInput.trimmingCharacters(in: .whitespaces)
         guard !number.isEmpty else { return }
         isDialing = true
+        outgoingDialStartedAt = Date()
+        if CallTonePreferences.waitingToneEnabled {
+            callTones.startWaitingTone()
+            waitingTonePlaying = true
+            djAudioLog("waiting tone started immediately on dial")
+        }
         Task {
             do {
                 try await api.dial(number: number)
@@ -127,6 +221,12 @@ final class CallCenter: ObservableObject {
             } catch {
                 await MainActor.run {
                     self.isDialing = false
+                    self.outgoingDialStartedAt = nil
+                    if self.waitingTonePlaying {
+                        self.callTones.stopWaitingTone()
+                        self.waitingTonePlaying = false
+                        djAudioLog("waiting tone stopped after dial error")
+                    }
                     self.lastActionError = "拨号失败：\(error.localizedDescription)"
                 }
             }
@@ -157,6 +257,11 @@ final class CallCenter: ObservableObject {
 
     func hangup() {
         isMuted = false
+        outgoingDialStartedAt = nil
+        if waitingTonePlaying {
+            callTones.stopWaitingTone()
+            waitingTonePlaying = false
+        }
         if isRecording { maVoAudio.stopRecording { _ in } }
         isRecording = false
         maVoAudio.stop()
@@ -186,15 +291,54 @@ final class CallCenter: ObservableObject {
             return
         }
         if isRecording {
-            maVoAudio.stopRecording { [weak self] _ in self?.isRecording = false }
+            let call = recordingCall ?? activeCall
+            let started = recordingStartedAt
+            maVoAudio.stopRecording { [weak self] path in
+                Task { @MainActor in
+                    self?.isRecording = false
+                    self?.recordingStartedAt = nil
+                    self?.recordingCall = nil
+                    self?.registerRecordingFile(path: path, call: call, startedAt: started)
+                }
+            }
             return
         }
         do {
-            _ = try maVoAudio.startRecording()
+            let path = try maVoAudio.startRecording()
+            let started = Date()
+            recordingStartedAt = started
+            recordingCall = activeCall
             isRecording = true
             lastActionError = nil
+            let call = activeCall
+            let fileName = URL(fileURLWithPath: path).lastPathComponent
+            Task {
+                try? await api.registerRecording(
+                    fileName: fileName, callID: call?.id, simID: call?.simID,
+                    startedAt: started, durationMS: nil, sizeBytes: nil
+                )
+            }
         } catch {
             lastActionError = "无法创建录音：\(error.localizedDescription)"
+        }
+    }
+
+    private func registerRecordingFile(path: String?, call: CallRecord?, startedAt: Date?) {
+        guard let path else { return }
+        let url = URL(fileURLWithPath: path)
+        let started = startedAt ?? Date()
+        let durationMS = Int64(max(0, Date().timeIntervalSince(started)) * 1000)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        let sizeBytes = (attributes?[.size] as? NSNumber)?.int64Value
+        Task {
+            try? await api.registerRecording(
+                fileName: url.lastPathComponent,
+                callID: call?.id,
+                simID: call?.simID,
+                startedAt: started,
+                durationMS: durationMS,
+                sizeBytes: sizeBytes
+            )
         }
     }
 
